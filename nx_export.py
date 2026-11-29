@@ -66,8 +66,8 @@ def step_to_prt(step_path, prt_path, nx_dir=None, log=print, timeout=3600):
         raise RuntimeError("Siemens NX не найден: формат PRT доступен только на компьютере с NX.")
     if not license_reachable():
         srv = ", ".join("%d@%s" % (p, h) for h, p in license_servers())
-        raise RuntimeError("Сервер лицензий NX недоступен (%s). Подключитесь к сети, где он работает, "
-                           "и повторите. STEP при этом уже сохранён." % srv)
+        raise RuntimeError("Сервер лицензий NX недоступен (%s). Отключите сторонние VPN, подключитесь "
+                           "через BRT VPN и повторите. STEP при этом уже сохранён." % srv)
     tdir = os.path.join(nx, "STEP214UG")
     log_path = os.path.splitext(prt_path)[0] + "_nx.log"
     for p in (prt_path, log_path):

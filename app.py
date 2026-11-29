@@ -39,6 +39,102 @@ BOARD_COLORS = {
 }
 
 
+# Подсказки к пунктам окна (появляются при наведении на «?»)
+HELP = {
+    "project": "Файл проекта Altium (.PrjPcb).\n\n"
+               "Программа сама откроет Altium, выгрузит данные и закроет его. Перед запуском "
+               "сохраните работу и закройте Altium.\n\nВаш проект и плата не изменяются.",
+    "pcb": "Если в проекте несколько плат — выберите нужную.\n"
+           "По умолчанию выбирается плата с тем же именем, что и проект.",
+    "out": "Куда сохранить результат. Если поле пустое — в папку проекта.\n\n"
+           "К имени файла дописывается формат: ПЛАТА_214.step, ПЛАТА_242.step, ПЛАТА.prt.\n"
+           "Если такой файл уже есть, программа спросит, заменить ли его.",
+    "lib": "Библиотека посадочных мест BRT (обычно BRT_Components.PcbLib).\n\n"
+           "Перед выгрузкой из неё подтягиваются актуальные 3D-модели компонентов — "
+           "иначе вместо некоторых моделей могут оказаться серые коробки.\n\n"
+           "Если к проекту в Altium подключены ещё какие-то библиотеки, программа тоже возьмёт "
+           "из них модели. Если одна и та же деталь есть и там, и в библиотеке BRT, "
+           "используется модель из BRT.\n\n"
+           "Ваша плата в Altium при этом не меняется: новые модели попадают только в выгружаемый файл.",
+    "color": "Цвет маски платы в модели. «Как в Altium» — цвет из проекта.\n"
+             "Меняет только цвет модели, на проект не влияет.\n\n"
+             "На белой плате белая шелкография будет плохо видна.",
+    "thickness": "Толщина платы берётся из стека слоёв Altium (Design » Layer Stack Manager) "
+                 "и показывается после выгрузки.\n\n"
+                 "Если она вне 1.5–2.0 мм, программа предупредит красным: часто это стек Altium "
+                 "по умолчанию (0.41 мм). Исправьте стек в Altium и выгрузите заново.",
+    "formats": "STEP AP214 — рекомендуется всегда. Открывается в NX, Компас, Fusion, FreeCAD, "
+               "AutoCAD и др. В NX импортируйте его транслятором STEP AP214: навигатор сборки пустой, "
+               "а каждый компонент выделяется отдельно.\n\n"
+               "STEP AP242 — по необходимости, если его требует заказчик или программа. "
+               "Экспериментальный: в некоторых CAD (например, NX через транслятор 242) может прийти "
+               "одним телом без цветов.\n\n"
+               "NX PRT — только если на компьютере установлен Siemens NX. Получается готовая деталь NX, "
+               "импорт не нужен. Нужен сервер лицензий NX: отключите сторонние VPN и подключитесь только "
+               "через BRT VPN. Конвертация занимает несколько минут.\n\n"
+               "Можно отметить несколько форматов сразу.",
+    "models": "Перед выгрузкой обновить 3D-модели компонентов из библиотеки "
+              "(как Tools » Update From PCB Libraries в Altium). Плата в Altium не меняется.\n"
+              "Для этого нужно указать библиотеку 3D-моделей.\n\n"
+              "Снимите галочку, если нужны модели компонентов такими, какие используются в проекте, "
+              "без обновления. Тогда библиотеку можно не указывать.",
+}
+
+
+class Tooltip:
+    """Всплывающая подсказка при наведении мыши на виджет."""
+
+    def __init__(self, widget, text, delay_ms=300):
+        self.widget, self.text, self.delay = widget, text, delay_ms
+        self.tip = None
+        self.job = None
+        widget.tooltip = self          # чтобы подсказку можно было показать из кода (проверка)
+        widget.bind("<Enter>", self._schedule)
+        widget.bind("<Leave>", self._hide)
+
+    def _schedule(self, _e=None):
+        self.job = self.widget.after(self.delay, self._show)
+
+    def _show(self):
+        if self.tip:
+            return
+        x = self.widget.winfo_rootx() + 20
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.attributes("-topmost", True)     # подсказка всегда поверх окон
+        self.tip.wm_geometry("+%d+%d" % (x, y))
+        tk.Label(self.tip, text=self.text, justify="left", wraplength=420, bg="#ffffe6",
+                 relief="solid", borderwidth=1, padx=8, pady=6, font=("Segoe UI", 9)).pack()
+
+    def _hide(self, _e=None):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
+def help_icon(parent, text, size=15):
+    """Маленький синий кружок «?» с подсказкой."""
+    bg = ttk.Style().lookup("TFrame", "background") or parent.winfo_toplevel().cget("bg")
+    c = tk.Canvas(parent, width=size, height=size, highlightthickness=0, bd=0, bg=bg, cursor="question_arrow")
+    c.create_oval(1, 1, size - 1, size - 1, fill="#3d7bd9", outline="#3d7bd9")
+    c.create_text(size / 2, size / 2, text="?", fill="white", font=("Segoe UI", 8, "bold"))
+    Tooltip(c, text)
+    return c
+
+
+def label_with_help(frm, row, text, help_text, pad):
+    """Подпись пункта в первой колонке + значок «?»."""
+    f = ttk.Frame(frm)
+    f.grid(row=row, column=0, sticky="w", **pad)
+    ttk.Label(f, text=text).pack(side="left")
+    help_icon(f, help_text).pack(side="left", padx=(4, 0))
+    return f
+
+
 def app_dir():
     """Папка exe (или скрипта при запуске из исходников)."""
     if getattr(sys, "frozen", False):
@@ -98,32 +194,33 @@ class App(tk.Tk):
         frm.pack(fill="both", expand=True, padx=8, pady=8)
         frm.columnconfigure(1, weight=1)
 
-        ttk.Label(frm, text="Проект Altium (.PrjPcb):").grid(row=0, column=0, sticky="w", **pad)
+        label_with_help(frm, 0, "Проект Altium (.PrjPcb):", HELP["project"], pad)
         self.v_project = tk.StringVar(value=last.get("project", ""))
         ttk.Entry(frm, textvariable=self.v_project).grid(row=0, column=1, sticky="ew", **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_project).grid(row=0, column=2, **pad)
 
-        ttk.Label(frm, text="Плата (.PcbDoc):").grid(row=1, column=0, sticky="w", **pad)
+        label_with_help(frm, 1, "Плата (.PcbDoc):", HELP["pcb"], pad)
         self.v_pcb = tk.StringVar()
         self.cb_pcb = ttk.Combobox(frm, textvariable=self.v_pcb, state="readonly")
         self.cb_pcb.grid(row=1, column=1, columnspan=2, sticky="ew", **pad)
 
-        ttk.Label(frm, text="Папка для STEP:").grid(row=2, column=0, sticky="w", **pad)
+        label_with_help(frm, 2, "Папка для выгрузки:", HELP["out"], pad)
         self.v_out = tk.StringVar(value=last.get("out", ""))
         ttk.Entry(frm, textvariable=self.v_out).grid(row=2, column=1, sticky="ew", **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
-        ttk.Label(frm, text="(пусто — рядом с проектом)", foreground="#777").grid(row=3, column=1, sticky="w", padx=8)
+        ttk.Label(frm, text="Если папку не указать, файлы сохранятся в папку проекта",
+                  foreground="#777").grid(row=3, column=1, sticky="w", padx=8)
 
         # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
-        ttk.Label(frm, text="Библиотека 3D-моделей:").grid(row=4, column=0, sticky="w", **pad)
+        label_with_help(frm, 4, "Библиотека 3D-моделей:", HELP["lib"], pad)
         self.v_lib = tk.StringVar(value=last.get("models_library", self.opt.get("models_library", "")))
         ttk.Entry(frm, textvariable=self.v_lib).grid(row=4, column=1, sticky="ew", **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_lib).grid(row=4, column=2, **pad)
-        ttk.Label(frm, text="(.PcbLib, например BRT_Components; библиотеки проекта подключаются сами)",
+        ttk.Label(frm, text="Укажите файл BRT_Components.PcbLib — из него берутся 3D-модели компонентов",
                   foreground="#777").grid(row=5, column=1, sticky="w", padx=8)
 
         # цвет платы: список типовых цветов маски + своя палитра
-        ttk.Label(frm, text="Цвет платы:").grid(row=6, column=0, sticky="w", **pad)
+        label_with_help(frm, 6, "Цвет платы:", HELP["color"], pad)
         crow = ttk.Frame(frm)
         crow.grid(row=6, column=1, columnspan=2, sticky="w", **pad)
         self.board_rgb = last.get("board_color_rgb", self.opt.get("board_color"))
@@ -140,47 +237,60 @@ class App(tk.Tk):
         self.update_swatch()
 
         # толщина — только для информации: берётся из стека слоёв Altium
-        ttk.Label(frm, text="Толщина платы:").grid(row=7, column=0, sticky="w", **pad)
+        label_with_help(frm, 7, "Толщина платы:", HELP["thickness"], pad)
         self.v_thick = tk.StringVar(value="станет известна после выгрузки (из стека слоёв Altium)")
         self.lbl_thick = ttk.Label(frm, textvariable=self.v_thick)
         self.lbl_thick.grid(row=7, column=1, columnspan=2, sticky="w", **pad)
 
         # форматы: имя файла получает подпись формата (_214.step, _242.step, .prt)
-        ttk.Label(frm, text="Форматы:").grid(row=8, column=0, sticky="w", **pad)
+        label_with_help(frm, 8, "Форматы:", HELP["formats"], pad)
         frow = ttk.Frame(frm)
         frow.grid(row=8, column=1, columnspan=2, sticky="w", **pad)
         fmts = last.get("formats", self.opt.get("formats", ["214"]))
         self.nx_dir = self.opt.get("nx_dir") or nx_export.find_nx()
         self.v_fmt = {}
-        for key, text in (("214", "STEP AP214"), ("242", "STEP AP242 (экспериментально)"),
+        for key, text in (("214", "STEP AP214 (рекомендуется)"), ("242", "STEP AP242"),
                           ("prt", "NX PRT" if self.nx_dir else "NX PRT (NX не найден)")):
             self.v_fmt[key] = tk.BooleanVar(value=key in fmts and (key != "prt" or bool(self.nx_dir)))
-            cb = ttk.Checkbutton(frow, text=text, variable=self.v_fmt[key])
+            cb = ttk.Checkbutton(frow, text=text, variable=self.v_fmt[key], command=self.update_prt_hint)
             if key == "prt" and not self.nx_dir:
                 cb.state(["disabled"])
             cb.pack(side="left", padx=(0, 14))
+        # напоминание про VPN — видно, только когда отмечен PRT
+        self.lbl_prt = tk.Label(frm, fg="#b35c00", justify="left", anchor="w",
+                                text="Для NX PRT нужен сервер лицензий NX: отключите сторонние VPN "
+                                     "и подключитесь только через BRT VPN.")
+        self.lbl_prt.grid(row=9, column=1, columnspan=2, sticky="w", padx=8)
+        self.update_prt_hint()
 
         opts = ttk.Frame(frm)
-        opts.grid(row=9, column=0, columnspan=3, sticky="w", **pad)
+        opts.grid(row=10, column=0, columnspan=3, sticky="w", **pad)
         self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
-        ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models).pack(side="left", padx=(0, 16))
+        ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models).pack(side="left")
+        help_icon(opts, HELP["models"]).pack(side="left", padx=(4, 18))
         self.v_open = tk.BooleanVar(value=last.get("open_folder", True))
         ttk.Checkbutton(opts, text="Открыть папку после выгрузки", variable=self.v_open).pack(side="left")
 
         self.btn = ttk.Button(frm, text="Выгрузить", command=self.start)
-        self.btn.grid(row=10, column=0, columnspan=3, sticky="ew", padx=8, pady=8)
+        self.btn.grid(row=11, column=0, columnspan=3, sticky="ew", padx=8, pady=8)
         self.bar = ttk.Progressbar(frm, mode="determinate", value=0)   # в покое пустая
-        self.bar.grid(row=11, column=0, columnspan=3, sticky="ew", padx=8)
+        self.bar.grid(row=12, column=0, columnspan=3, sticky="ew", padx=8)
 
         self.txt = tk.Text(frm, height=14, wrap="word", state="disabled", font=("Consolas", 9))
-        self.txt.grid(row=12, column=0, columnspan=3, sticky="nsew", padx=8, pady=8)
-        frm.rowconfigure(12, weight=1)
+        self.txt.grid(row=13, column=0, columnspan=3, sticky="nsew", padx=8, pady=8)
+        frm.rowconfigure(13, weight=1)
 
         self.v_project.trace_add("write", lambda *a: self.refresh_pcbs())
         self.refresh_pcbs(prefer=last.get("pcb"))
         x2 = self.opt.get("altium_exe") or altium_export.find_altium()
         self.log("Altium: " + (x2 or "НЕ НАЙДЕН — укажите altium_exe в settings.json"))
         self.after(200, self.poll)
+
+    def update_prt_hint(self):
+        if self.v_fmt["prt"].get():
+            self.lbl_prt.grid()
+        else:
+            self.lbl_prt.grid_remove()
 
     # ---------- цвет платы ----------
     def on_color(self, _event=None):
@@ -295,12 +405,20 @@ class App(tk.Tk):
             return
         if "prt" in opt["formats"] and not nx_export.license_reachable():
             if not messagebox.askyesno(APP_TITLE, "Сервер лицензий NX сейчас недоступен — PRT не получится.\n\n"
+                                       "Отключите сторонние VPN и подключитесь через BRT VPN, затем "
+                                       "нажмите «Нет» и запустите выгрузку снова.\n\n"
                                        "Продолжить без PRT (выгрузить только STEP)?"):
                 return
             opt["formats"] = [f for f in opt["formats"] if f != "prt"] or ["214"]
         opt["board_color"] = self.board_rgb
         opt["update_models"] = self.v_models.get()
         opt["models_library"] = self.v_lib.get().strip()
+        if opt["update_models"] and not opt["models_library"]:
+            messagebox.showwarning(APP_TITLE, "Стоит галочка «Обновить 3D-модели из библиотек», "
+                                   "но не указана библиотека 3D-моделей.\n\n"
+                                   "Укажите файл BRT_Components.PcbLib в поле «Библиотека 3D-моделей» "
+                                   "или снимите галочку, чтобы выгрузить модели как в проекте.")
+            return
         if opt["models_library"] and not os.path.exists(opt["models_library"]):
             messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
             return
