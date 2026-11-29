@@ -1,0 +1,66 @@
+﻿# Сборка pcb_step_plus: окружение Python -> exe (PyInstaller) -> архив release\pcb_step_plus_<версия>.zip
+# Запуск из папки исходников:  .\build.ps1 [-Version v2] [-SkipInstall]
+# Если скрипты запрещены:      powershell -ExecutionPolicy Bypass -File .\build.ps1
+# Совместимо с Windows PowerShell 5.1.
+
+param(
+    [string]$Version = "v1",
+    [switch]$SkipInstall
+)
+$ErrorActionPreference = "Stop"
+
+$src = $PSScriptRoot
+# окружение и промежуточные файлы вне OneDrive: там сотни мегабайт
+$b = Join-Path $env:LOCALAPPDATA "pcb_step_plus_build"
+$venv = Join-Path $b "venv"
+$py = Join-Path $venv "Scripts\python.exe"
+
+# 1. Окружение
+if (-not (Test-Path $py)) {
+    Write-Host "Создаю окружение $venv (Python 3.14)..."
+    New-Item -ItemType Directory -Force $b | Out-Null
+    & py -3.14 -m venv $venv
+    if ($LASTEXITCODE -ne 0) { throw "Не удалось создать venv. Нужен Python 3.14: 'py install 3.14' или python.org" }
+}
+if (-not $SkipInstall) {
+    Write-Host "Ставлю библиотеки из requirements.txt..."
+    & $py -m pip install --upgrade pip --quiet
+    & $py -m pip install -r (Join-Path $src "requirements.txt") --quiet
+    if ($LASTEXITCODE -ne 0) { throw "pip install не удался" }
+}
+
+# 2. Exe
+Write-Host "Собираю exe..."
+$pyi = Join-Path $venv "Scripts\pyinstaller.exe"
+& $pyi --noconfirm --clean --onedir --windowed --name pcb_step_plus `
+    --distpath (Join-Path $b "dist") --workpath (Join-Path $b "work") --specpath $b `
+    --paths $src `
+    --exclude-module vtkmodules --exclude-module matplotlib --exclude-module PIL `
+    --exclude-module pytest --exclude-module IPython `
+    (Join-Path $src "app.py")
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller завершился с ошибкой" }
+
+$dist = Join-Path $b "dist\pcb_step_plus"
+Copy-Item (Join-Path $src "settings.json"), (Join-Path $src "Инструкция.txt") $dist -Force
+
+# 3. Проверка: с неизвестным параметром exe должен загрузить библиотеки и выйти с кодом 2
+$p = Start-Process -FilePath (Join-Path $dist "pcb_step_plus.exe") -ArgumentList "--bogus" -PassThru -Wait
+if ($p.ExitCode -ne 2) { throw "Самопроверка exe не прошла (код $($p.ExitCode), ожидался 2)" }
+Write-Host "Самопроверка exe: OK"
+
+# 4. Архив: программа + исходники с руководством
+$stage = Join-Path $b "stage"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+New-Item -ItemType Directory -Force (Join-Path $stage "source") | Out-Null
+Copy-Item $dist (Join-Path $stage "pcb_step_plus") -Recurse
+$srcFiles = @("*.py", "settings.json", "Инструкция.txt", "README.md", "CLAUDE.md", "requirements.txt", "build.ps1")
+foreach ($m in $srcFiles) { Copy-Item (Join-Path $src $m) (Join-Path $stage "source") }
+Copy-Item (Join-Path $src "README.md") (Join-Path $stage "Для разработчика - README.md")
+
+$rel = Join-Path $src "release"
+New-Item -ItemType Directory -Force $rel | Out-Null
+$zip = Join-Path $rel ("pcb_step_plus_" + $Version + ".zip")
+if (Test-Path $zip) { Remove-Item $zip }
+Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+Remove-Item $stage -Recurse -Force
+Write-Host ("Готово: {0} ({1:N0} МБ)" -f $zip, ((Get-Item $zip).Length / 1MB))

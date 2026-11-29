@@ -1,0 +1,410 @@
+# -*- coding: utf-8 -*-
+"""
+Окно программы pcb_step_plus: выбрать проект Altium -> получить STEP платы
+одной деталью с шелкографией.
+
+Настройки:
+  settings.json рядом с exe — общие требования команды (цвета, толщины, медь, имя файла);
+  %APPDATA%\\pcb_step_plus\\last.json — последний проект и папка (у каждого свои).
+"""
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import traceback
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import altium_export
+import nx_export
+import pcb_step_plus as core
+
+APP_TITLE = "PCB → STEP BRT"
+
+# Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
+AS_ALTIUM = "Как в Altium"
+CUSTOM = "Свой цвет"
+BOARD_COLORS = {
+    AS_ALTIUM: None,
+    "Зелёный": [0.10, 0.45, 0.20],
+    "Чёрный": [0.08, 0.08, 0.08],
+    "Синий": [0.05, 0.20, 0.55],
+    "Красный": [0.65, 0.08, 0.08],
+    "Белый": [0.92, 0.92, 0.92],
+    "Жёлтый": [0.85, 0.72, 0.10],
+    "Фиолетовый": [0.35, 0.12, 0.50],
+}
+
+
+def app_dir():
+    """Папка exe (или скрипта при запуске из исходников)."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def load_settings():
+    opt = json.loads(json.dumps(core.DEFAULTS))        # глубокая копия
+    path = os.path.join(app_dir(), "settings.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            user = json.load(f)
+        for k, v in user.items():
+            if k.startswith("_"):
+                continue                                # комментарии в файле
+            if isinstance(v, dict) and isinstance(opt.get(k), dict):
+                opt[k].update(v)
+            else:
+                opt[k] = v
+    return opt
+
+
+LAST = os.path.join(os.environ.get("APPDATA", app_dir()), "pcb_step_plus", "last.json")
+
+
+def load_last():
+    try:
+        with open(LAST, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_last(d):
+    try:
+        os.makedirs(os.path.dirname(LAST), exist_ok=True)
+        with open(LAST, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+    except Exception:
+        pass
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_TITLE)
+        self.minsize(720, 480)
+        self.opt = load_settings()
+        last = load_last()
+        self.q = queue.Queue()
+        self.worker = None
+        self.pcb_paths = []
+
+        pad = {"padx": 8, "pady": 4}
+        frm = ttk.Frame(self)
+        frm.pack(fill="both", expand=True, padx=8, pady=8)
+        frm.columnconfigure(1, weight=1)
+
+        ttk.Label(frm, text="Проект Altium (.PrjPcb):").grid(row=0, column=0, sticky="w", **pad)
+        self.v_project = tk.StringVar(value=last.get("project", ""))
+        ttk.Entry(frm, textvariable=self.v_project).grid(row=0, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_project).grid(row=0, column=2, **pad)
+
+        ttk.Label(frm, text="Плата (.PcbDoc):").grid(row=1, column=0, sticky="w", **pad)
+        self.v_pcb = tk.StringVar()
+        self.cb_pcb = ttk.Combobox(frm, textvariable=self.v_pcb, state="readonly")
+        self.cb_pcb.grid(row=1, column=1, columnspan=2, sticky="ew", **pad)
+
+        ttk.Label(frm, text="Папка для STEP:").grid(row=2, column=0, sticky="w", **pad)
+        self.v_out = tk.StringVar(value=last.get("out", ""))
+        ttk.Entry(frm, textvariable=self.v_out).grid(row=2, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
+        ttk.Label(frm, text="(пусто — рядом с проектом)", foreground="#777").grid(row=3, column=1, sticky="w", padx=8)
+
+        # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
+        ttk.Label(frm, text="Библиотека 3D-моделей:").grid(row=4, column=0, sticky="w", **pad)
+        self.v_lib = tk.StringVar(value=last.get("models_library", self.opt.get("models_library", "")))
+        ttk.Entry(frm, textvariable=self.v_lib).grid(row=4, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_lib).grid(row=4, column=2, **pad)
+        ttk.Label(frm, text="(.PcbLib, например BRT_Components; библиотеки проекта подключаются сами)",
+                  foreground="#777").grid(row=5, column=1, sticky="w", padx=8)
+
+        # цвет платы: список типовых цветов маски + своя палитра
+        ttk.Label(frm, text="Цвет платы:").grid(row=6, column=0, sticky="w", **pad)
+        crow = ttk.Frame(frm)
+        crow.grid(row=6, column=1, columnspan=2, sticky="w", **pad)
+        self.board_rgb = last.get("board_color_rgb", self.opt.get("board_color"))
+        self.v_color = tk.StringVar(value=last.get("board_color_name",
+                                                   AS_ALTIUM if self.board_rgb is None else CUSTOM))
+        names = list(BOARD_COLORS.keys())
+        self.cb_color = ttk.Combobox(crow, textvariable=self.v_color, state="readonly", width=22,
+                                     values=names + [CUSTOM])
+        self.cb_color.pack(side="left")
+        self.cb_color.bind("<<ComboboxSelected>>", self.on_color)
+        self.swatch = tk.Label(crow, width=7, relief="solid", borderwidth=1)
+        self.swatch.pack(side="left", padx=8)
+        ttk.Button(crow, text="Другой…", command=self.pick_color).pack(side="left")
+        self.update_swatch()
+
+        # толщина — только для информации: берётся из стека слоёв Altium
+        ttk.Label(frm, text="Толщина платы:").grid(row=7, column=0, sticky="w", **pad)
+        self.v_thick = tk.StringVar(value="станет известна после выгрузки (из стека слоёв Altium)")
+        self.lbl_thick = ttk.Label(frm, textvariable=self.v_thick)
+        self.lbl_thick.grid(row=7, column=1, columnspan=2, sticky="w", **pad)
+
+        # форматы: имя файла получает подпись формата (_214.step, _242.step, .prt)
+        ttk.Label(frm, text="Форматы:").grid(row=8, column=0, sticky="w", **pad)
+        frow = ttk.Frame(frm)
+        frow.grid(row=8, column=1, columnspan=2, sticky="w", **pad)
+        fmts = last.get("formats", self.opt.get("formats", ["214"]))
+        self.nx_dir = self.opt.get("nx_dir") or nx_export.find_nx()
+        self.v_fmt = {}
+        for key, text in (("214", "STEP AP214"), ("242", "STEP AP242 (экспериментально)"),
+                          ("prt", "NX PRT" if self.nx_dir else "NX PRT (NX не найден)")):
+            self.v_fmt[key] = tk.BooleanVar(value=key in fmts and (key != "prt" or bool(self.nx_dir)))
+            cb = ttk.Checkbutton(frow, text=text, variable=self.v_fmt[key])
+            if key == "prt" and not self.nx_dir:
+                cb.state(["disabled"])
+            cb.pack(side="left", padx=(0, 14))
+
+        opts = ttk.Frame(frm)
+        opts.grid(row=9, column=0, columnspan=3, sticky="w", **pad)
+        self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
+        ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models).pack(side="left", padx=(0, 16))
+        self.v_open = tk.BooleanVar(value=last.get("open_folder", True))
+        ttk.Checkbutton(opts, text="Открыть папку после выгрузки", variable=self.v_open).pack(side="left")
+
+        self.btn = ttk.Button(frm, text="Выгрузить", command=self.start)
+        self.btn.grid(row=10, column=0, columnspan=3, sticky="ew", padx=8, pady=8)
+        self.bar = ttk.Progressbar(frm, mode="determinate", value=0)   # в покое пустая
+        self.bar.grid(row=11, column=0, columnspan=3, sticky="ew", padx=8)
+
+        self.txt = tk.Text(frm, height=14, wrap="word", state="disabled", font=("Consolas", 9))
+        self.txt.grid(row=12, column=0, columnspan=3, sticky="nsew", padx=8, pady=8)
+        frm.rowconfigure(12, weight=1)
+
+        self.v_project.trace_add("write", lambda *a: self.refresh_pcbs())
+        self.refresh_pcbs(prefer=last.get("pcb"))
+        x2 = self.opt.get("altium_exe") or altium_export.find_altium()
+        self.log("Altium: " + (x2 or "НЕ НАЙДЕН — укажите altium_exe в settings.json"))
+        self.after(200, self.poll)
+
+    # ---------- цвет платы ----------
+    def on_color(self, _event=None):
+        name = self.v_color.get()
+        if name == CUSTOM:
+            self.pick_color()
+            return
+        self.board_rgb = BOARD_COLORS.get(name)
+        self.update_swatch()
+
+    def pick_color(self):
+        from tkinter import colorchooser
+        init = "#%02x%02x%02x" % tuple(int(c * 255) for c in self.board_rgb) if self.board_rgb else None
+        res = colorchooser.askcolor(color=init, title="Цвет платы")
+        if res and res[0]:
+            self.board_rgb = [round(c / 255.0, 3) for c in res[0]]
+            self.v_color.set(CUSTOM)
+        self.update_swatch()
+
+    def update_swatch(self):
+        if self.board_rgb:
+            self.swatch.configure(bg="#%02x%02x%02x" % tuple(int(c * 255) for c in self.board_rgb), text="")
+        else:
+            self.swatch.configure(bg=self.cget("bg"), text="Altium")
+
+    # ---------- выбор файлов ----------
+    def pick_project(self):
+        p = filedialog.askopenfilename(title="Проект Altium", filetypes=[("Проект PCB", "*.PrjPcb")],
+                                       initialdir=os.path.dirname(self.v_project.get()) or None)
+        if p:
+            self.v_project.set(os.path.normpath(p))
+
+    def pick_lib(self):
+        p = filedialog.askopenfilename(title="Библиотека посадочных мест с 3D-моделями",
+                                       filetypes=[("Библиотека PCB", "*.PcbLib")],
+                                       initialdir=os.path.dirname(self.v_lib.get()) or None)
+        if p:
+            self.v_lib.set(os.path.normpath(p))
+
+    def pick_out(self):
+        p = filedialog.askdirectory(title="Папка для STEP", initialdir=self.v_out.get() or None)
+        if p:
+            self.v_out.set(os.path.normpath(p))
+
+    def refresh_pcbs(self, prefer=None):
+        prj = self.v_project.get()
+        self.pcb_paths = altium_export.project_pcbs(prj) if prj.lower().endswith(".prjpcb") and os.path.exists(prj) else []
+        names = [os.path.basename(p) for p in self.pcb_paths]
+        self.cb_pcb["values"] = names
+        if not names:
+            self.v_pcb.set("")
+            return
+        stem = os.path.splitext(os.path.basename(prj))[0].lower()
+        pick = None
+        if prefer and prefer in self.pcb_paths:
+            pick = os.path.basename(prefer)
+        else:
+            # по умолчанию плата с тем же именем, что и проект
+            pick = next((n for n in names if os.path.splitext(n)[0].lower() == stem), names[0])
+        self.v_pcb.set(pick)
+
+    # ---------- журнал ----------
+    def log(self, msg):
+        self.txt.configure(state="normal")
+        self.txt.insert("end", msg + "\n")
+        self.txt.see("end")
+        self.txt.configure(state="disabled")
+
+    def poll(self):
+        try:
+            while True:
+                kind, val = self.q.get_nowait()
+                if kind == "log":
+                    self.log(val)
+                elif kind == "done":
+                    self.finish(val, None)
+                elif kind == "error":
+                    self.finish(None, val)
+        except queue.Empty:
+            pass
+        self.after(200, self.poll)
+
+    # ---------- запуск ----------
+    def start(self):
+        prj = self.v_project.get().strip()
+        if not os.path.exists(prj):
+            messagebox.showerror(APP_TITLE, "Выберите файл проекта .PrjPcb")
+            return
+        if not self.v_pcb.get():
+            messagebox.showerror(APP_TITLE, "В проекте не найдено ни одной платы .PcbDoc")
+            return
+        pcb = self.pcb_paths[[os.path.basename(p) for p in self.pcb_paths].index(self.v_pcb.get())]
+        if not os.path.exists(pcb):
+            messagebox.showerror(APP_TITLE, "Файл платы не найден:\n" + pcb)
+            return
+        if altium_export.altium_running():
+            messagebox.showwarning(APP_TITLE, "Altium Designer сейчас открыт.\n\n"
+                                   "Сохраните работу и закройте Altium: программа сама откроет его, "
+                                   "выгрузит данные и закроет.")
+            return
+        out = self.v_out.get().strip() or os.path.dirname(prj)
+        board = os.path.splitext(os.path.basename(pcb))[0]
+        opt = dict(self.opt)
+        opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
+        if not opt["formats"]:
+            messagebox.showerror(APP_TITLE, "Выберите хотя бы один формат")
+            return
+        exist = [p for p in core.output_paths(out, board, opt).values() if os.path.exists(p)]
+        if exist and not messagebox.askyesno(
+                APP_TITLE, "Файлы уже существуют:\n%s\n\nЗаменить их?" % "\n".join(exist),
+                icon="warning", default="no"):
+            return
+        if "prt" in opt["formats"] and not nx_export.license_reachable():
+            if not messagebox.askyesno(APP_TITLE, "Сервер лицензий NX сейчас недоступен — PRT не получится.\n\n"
+                                       "Продолжить без PRT (выгрузить только STEP)?"):
+                return
+            opt["formats"] = [f for f in opt["formats"] if f != "prt"] or ["214"]
+        opt["board_color"] = self.board_rgb
+        opt["update_models"] = self.v_models.get()
+        opt["models_library"] = self.v_lib.get().strip()
+        if opt["models_library"] and not os.path.exists(opt["models_library"]):
+            messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
+            return
+        save_last({"project": prj, "pcb": pcb, "out": self.v_out.get().strip(), "open_folder": self.v_open.get(),
+                   "board_color_name": self.v_color.get(), "board_color_rgb": self.board_rgb,
+                   "models_library": opt["models_library"], "update_models": opt["update_models"],
+                   "formats": [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]})
+
+        self.btn.configure(state="disabled")
+        self.bar.configure(mode="indeterminate")
+        self.bar.start(12)
+        self.log("-" * 60)
+
+        def work():
+            try:
+                res = core.run_project(prj, pcb, out, opt, core.Logger(lambda m: self.q.put(("log", m))))
+                self.q.put(("done", res))
+            except Exception as e:
+                self.q.put(("log", traceback.format_exc()))
+                self.q.put(("error", str(e)))
+
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+
+    def finish(self, result, error):
+        self.bar.stop()
+        self.bar.configure(mode="determinate", value=0)
+        self.btn.configure(state="normal")
+        if error:
+            messagebox.showerror(APP_TITLE, "Не получилось:\n\n" + error)
+            return
+        paths, th = result["paths"], result["thickness_mm"]
+        t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
+        bad = not (t_min - 1e-6 <= th <= t_max + 1e-6)
+        self.v_thick.set("%.2f мм (из стека слоёв Altium; менять там: Design » Layer Stack Manager)" % th)
+        self.lbl_thick.configure(foreground="red" if bad else "")
+        if self.v_open.get() and paths:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(paths[0])])
+        self.result_dialog("\n".join(paths), th, bad, t_min, t_max)
+
+    def result_dialog(self, path, th, bad, t_min, t_max):
+        """Окно итога. messagebox не умеет красный текст, поэтому своё окно."""
+        dlg = tk.Toplevel(self)
+        dlg.title(APP_TITLE)
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        body = ttk.Frame(dlg, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Готово:").pack(anchor="w")
+        ttk.Label(body, text=path, wraplength=460).pack(anchor="w", pady=(0, 10))
+        ttk.Label(body, text="Толщина платы: %.2f мм" % th).pack(anchor="w")
+        if bad:
+            tk.Label(body, fg="red", justify="left", wraplength=460, font=("Segoe UI", 9, "bold"),
+                     text="Толщина платы не соответствует реальной (ожидается %.1f–%.1f мм).\n"
+                          "Поменяйте толщину в Altium: Design » Layer Stack Manager, "
+                          "затем выгрузите STEP заново." % (t_min, t_max)).pack(anchor="w", pady=(6, 0))
+        ttk.Button(body, text="OK", command=dlg.destroy).pack(anchor="e", pady=(14, 0))
+        dlg.bind("<Return>", lambda e: dlg.destroy())
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+        dlg.focus_set()
+        self.wait_window(dlg)
+
+
+def main():
+    # с параметрами (--project ...) работает без окна: для проверки и автоматизации;
+    # журнал пишется в pcb_step_plus.log рядом с результатом
+    if len(sys.argv) > 1:
+        opt = load_settings()
+        import argparse
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--project", required=True)
+        ap.add_argument("--pcb")
+        ap.add_argument("--out")
+        ap.add_argument("--copper", action="store_true")
+        ap.add_argument("--board-color", help="цвет платы r,g,b (0..1)")
+        ap.add_argument("--lib", help="библиотека 3D-моделей .PcbLib (приоритетная)")
+        ap.add_argument("--no-models", action="store_true", help="не обновлять 3D-модели из библиотек")
+        ap.add_argument("--formats", help="через запятую: 214,242,prt (по умолчанию из settings.json)")
+        a = ap.parse_args()
+        opt["copper"] = a.copper or opt["copper"]
+        if a.formats:
+            opt["formats"] = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
+        if a.lib:
+            opt["models_library"] = a.lib
+        if a.no_models:
+            opt["update_models"] = False
+        if a.board_color:
+            opt["board_color"] = [float(x) for x in a.board_color.split(",")]
+        pcb = a.pcb or altium_export.default_pcb(a.project)
+        out = a.out or os.path.dirname(a.project)
+        log_dir = out if os.path.isdir(out) else os.path.dirname(out)
+        with open(os.path.join(log_dir, "pcb_step_plus.log"), "w", encoding="utf-8") as lf:
+            def sink(m):
+                lf.write(m + "\n")
+                lf.flush()
+            try:
+                core.run_project(a.project, pcb, out, opt, core.Logger(sink))
+            except Exception:
+                lf.write(traceback.format_exc())
+                sys.exit(1)
+        return
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()

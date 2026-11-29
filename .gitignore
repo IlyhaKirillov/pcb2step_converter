@@ -1,0 +1,15 @@
+# сборка: архивы и exe выкладываются в Releases, не в репозиторий
+release/
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# результаты и журналы выгрузки
+*.step
+*.stp
+*.prt
+*.log

@@ -1,0 +1,339 @@
+# -*- coding: utf-8 -*-
+"""
+pcb_step_plus — проект Altium -> один STEP (AP214) одной деталью: модель платы
+с цветами компонентов + шелкография (и по желанию медь). Открывается в любом CAD.
+
+Цепочка:
+  1. altium_export: Altium сам выгружает во временную папку STEP (Single Part) и Gerber;
+  2. gerber + geo: шелкография из Gerber -> тела OpenCASCADE;
+  3. step_merge: всё собирается в один STEP с цветами и слоями (правка текста STEP).
+
+Командная строка (для отладки; обычный пользователь запускает окно app.py):
+  python pcb_step_plus.py --project plata.PrjPcb [--pcb plata.PcbDoc] [--out папка_или_файл.step]
+  python pcb_step_plus.py --step plata.step --gerber папка_gerber        # без Altium
+"""
+
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import altium_export  # noqa: E402
+import geo  # noqa: E402
+import gerber  # noqa: E402
+import step_merge  # noqa: E402
+
+# ---------------- Настройки по умолчанию (переопределяются settings.json) ----------------
+DEFAULTS = {
+    "silk_thickness_mm": 0.03,
+    "copper_thickness_mm": 0.035,
+    "copper": False,
+    "single_object": True,          # одна деталь без дерева тел
+    "keep_component_curves": False,  # каркасные линии из моделей Altium
+    "arc_split_deg": 10.0,
+    "colors": {"Silk": [1.0, 1.0, 1.0], "Pads": [0.85, 0.68, 0.25], "Traces": [0.16, 0.50, 0.24]},
+    "output_name": "{board}",       # основа имени; формат дописывается: _214.step, _242.step, .prt
+    "formats": ["214"],             # что выпускать: "214", "242", "prt"
+    "silk_mode": "surface",         # "surface" — поверхность (в разы легче), "solid" — тело толщиной silk_thickness_mm
+    "round_numbers": True,          # округлить числа в STEP до 1e-6 мм (~ -8 % размера)
+    "nx_dir": "",                   # папка NX для PRT; пусто = найти автоматически
+    "board_color": None,            # [r, g, b] 0..1 или None = как в Altium
+    "thickness_check_mm": [1.5, 2.0],  # вне диапазона окно итога предупреждает красным
+    "altium_exe": "",               # пусто = найти автоматически
+    "altium_timeout_s": 900,
+    "update_models": True,          # обновить 3D-модели из библиотек перед выгрузкой STEP
+    "models_library": "",           # библиотека .PcbLib с приоритетом (например, BRT_Components)
+}
+
+
+def model_libraries(project, opt, log):
+    """Список библиотек для обновления 3D-моделей: библиотеки проекта (что есть на диске),
+    затем библиотека из настроек/окна — она применяется последней и имеет приоритет."""
+    if not opt.get("update_models"):
+        return []
+    libs = []
+    for p in altium_export.project_pcblibs(project):
+        if os.path.exists(p):
+            libs.append(p)
+        else:
+            log("  библиотека проекта не найдена: %s" % p)
+    extra = (opt.get("models_library") or "").strip()
+    if extra:
+        if os.path.exists(extra):
+            libs = [l for l in libs if os.path.normcase(l) != os.path.normcase(extra)] + [os.path.normpath(extra)]
+        else:
+            log("  ВНИМАНИЕ: указанная библиотека не найдена: %s" % extra)
+    if not libs:
+        log("  библиотек для обновления 3D-моделей нет — модели будут как в плате")
+    for l in libs:
+        log("  3D-модели из: %s" % l)
+    return libs
+
+GERBER_EXT = {
+    "silk_top": ["GTO"], "silk_bot": ["GBO"],
+    "mask_top": ["GTS"], "mask_bot": ["GBS"],
+    "cu_top": ["GTL"], "cu_bot": ["GBL"],
+    "outline": ["GM", "GKO", "GM1"],
+}
+
+
+class Logger:
+    def __init__(self, sink=print):
+        self.t0 = time.time()
+        self.sink = sink
+
+    def __call__(self, msg):
+        self.sink("[%6.1f s] %s" % (time.time() - self.t0, msg))
+
+
+def find_gerbers(folder):
+    files = {f.upper().rsplit(".", 1)[-1]: os.path.join(folder, f)
+             for f in os.listdir(folder) if "." in f}
+    out = {}
+    for key, exts in GERBER_EXT.items():
+        for e in exts:
+            if e in files:
+                out[key] = files[e]
+                break
+    return out
+
+
+def find_board(sf):
+    """Плата = представление с наибольшей площадью в плане и толщиной до 5 мм."""
+    best = None
+    for rep, _ in sf.product_parts():
+        bb = step_merge.rep_bbox(sf, rep)
+        if not bb:
+            continue
+        area = (bb[3] - bb[0]) * (bb[4] - bb[1])
+        thick = bb[5] - bb[2]
+        if thick <= 5.0 and (best is None or area > best[0]):
+            best = (area, rep, bb)
+    if best is None:
+        raise RuntimeError("В STEP не найдена плата")
+    return best[1], best[2]
+
+
+def board_planes(board):
+    """Верхняя и нижняя плоскость платы: (z_top, грань_в_z0), (z_bot, грань_в_z0)."""
+    flat = [f for f in geo.faces(board) if geo.is_plane(f) and abs(geo.normal_z(f)) > 0.999]
+    top = max((f for f in flat if geo.normal_z(f) > 0), key=geo.area)
+    bot = max((f for f in flat if geo.normal_z(f) < 0), key=geo.area)
+    zt, zb = geo.bbox(top)[2], geo.bbox(bot)[2]
+    return (zt, geo.up(geo.as_face(geo.translate(top, 0, 0, -zt)))), \
+           (zb, geo.up(geo.as_face(geo.translate(bot, 0, 0, -zb))))
+
+
+def layer2d(path, shift):
+    sh = gerber.build_faces(gerber.parse_file(path))
+    if sh is not None and (abs(shift[0]) > 1e-6 or abs(shift[1]) > 1e-6):
+        sh = geo.translate(sh, shift[0], shift[1], 0)
+    return sh
+
+
+def clean(shape, arc_deg):
+    if shape is None or shape.IsNull() or not geo.faces(shape):
+        return None
+    return gerber.split_long_arcs(gerber.merge_faces(shape), arc_deg)
+
+
+def extrude(shape2d, z0, t):
+    """Плоские грани (z = 0) -> тела от z0 до z0 + t."""
+    solids = [geo.extrude(geo.translate(f, 0, 0, z0), t) for f in geo.faces(shape2d)]
+    return geo.compound(solids)
+
+
+def surface(shape2d, z, facing_up):
+    """Плоские грани (z = 0) -> одна оболочка-поверхность на высоте z.
+    Все надписи стороны — одно тело. У поверхности нет боковых стенок, поэтому
+    она в разы легче тела той же формы (замер на VCU: 10.7 МБ против 88.5 МБ)."""
+    fs = []
+    for f in geo.faces(shape2d):
+        g = geo.as_face(geo.translate(f, 0, 0, z))
+        fs.append(g if facing_up else geo.as_face(g.Reversed()))   # снизу нормаль вниз
+    return geo.shell(fs)
+
+
+def build(step_path, gerber_dir, out_path, name, opt, log):
+    """STEP из Altium + папка Gerber -> итоговый STEP."""
+    tmp = tempfile.mkdtemp(prefix="pcb_step_plus_")
+    try:
+        log("Чтение STEP платы")
+        sf = step_merge.StepFile(step_path)
+        rep, bb = find_board(sf)
+        log("  плата: %.1f x %.1f мм, толщина %.2f мм" % (bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2]))
+        bpath = os.path.join(tmp, "board.step")
+        step_merge.extract_rep(sf, rep, bpath)
+        del sf
+        (zt, top2d), (zb, bot2d) = board_planes(geo.read_step(bpath))
+
+        gb = find_gerbers(gerber_dir)
+        if "silk_top" not in gb and "silk_bot" not in gb:
+            raise RuntimeError("Нет файлов шелкографии (.GTO/.GBO) в " + gerber_dir)
+
+        shift = (0.0, 0.0)
+        if "outline" in gb:
+            ob = gerber.bounds(gerber.parse_file(gb["outline"]))
+            if abs((ob[2] - ob[0]) - (bb[3] - bb[0])) > 0.5 or abs((ob[3] - ob[1]) - (bb[4] - bb[1])) > 0.5:
+                log("  ВНИМАНИЕ: размер контура Gerber и платы STEP различается, сдвиг не применяю")
+            else:
+                shift = (bb[0] - ob[0], bb[1] - ob[1])
+
+        colors = opt["colors"]
+        layers = []
+
+        def add_layer(lname, shape, z0, t, color, up=1, as_surface=False):
+            if shape is None:
+                return
+            if as_surface:
+                # поверхность на внешней стороне слоя: сверху z0 + t, снизу z0
+                comp = surface(shape, z0 + t if up > 0 else z0, up > 0)
+                what = "поверхность, %d контуров" % len(geo.faces(comp))
+            else:
+                comp = extrude(shape, z0, t)
+                what = "%d тел" % geo.solids(comp)
+            p = os.path.join(tmp, lname + ".step")
+            geo.write_step(comp, p)
+            layers.append({"path": p, "name": lname, "rgb": tuple(color)})
+            log("  %s: %s" % (lname, what))
+
+        for side in ("top", "bot"):
+            plane2d = top2d if side == "top" else bot2d
+            z_surf = zt if side == "top" else zb
+            up = 1 if side == "top" else -1
+            suffix = "Top" if side == "top" else "Bottom"
+            mask = layer2d(gb["mask_" + side], shift) if "mask_" + side in gb else None
+            z_silk = z_surf
+            if opt["copper"] and "cu_" + side in gb:
+                log("Медь " + suffix)
+                cu_t = opt["copper_thickness_mm"]
+                cu = clean(geo.common(layer2d(gb["cu_" + side], shift), plane2d), opt["arc_split_deg"])
+                pads = clean(geo.common(cu, mask), opt["arc_split_deg"]) if (cu and mask) else None
+                traces = clean(geo.cut(cu, mask), opt["arc_split_deg"]) if (cu and mask) else cu
+                z0 = z_surf if up > 0 else z_surf - cu_t
+                add_layer("Copper_%s_Pads" % suffix, pads, z0, cu_t, colors["Pads"])
+                add_layer("Copper_%s_Traces" % suffix, traces, z0, cu_t, colors["Traces"])
+                z_silk = z_surf + up * cu_t
+            if "silk_" + side in gb:
+                log("Шелкография " + suffix)
+                silk = layer2d(gb["silk_" + side], shift)
+                if silk is not None and mask is not None:
+                    silk = geo.cut(silk, mask)          # на открытых площадках краски нет
+                silk = clean(geo.common(silk, plane2d), opt["arc_split_deg"]) if silk is not None else None
+                t = opt["silk_thickness_mm"]
+                z0 = z_silk if up > 0 else z_silk - t
+                add_layer("Silk_" + suffix, silk, z0, t, colors["Silk"], up,
+                          as_surface=opt.get("silk_mode", "surface") == "surface")
+
+        log("Сборка итогового STEP")
+        board_rgb = opt.get("board_color")          # None = цвет как в Altium
+        step_merge.merge(step_path, layers, out_path, name,
+                         single_rep=opt["single_object"], drop_curves=not opt["keep_component_curves"],
+                         board_rep=rep, board_rgb=tuple(board_rgb) if board_rgb else None,
+                         round_numbers=opt.get("round_numbers", True))
+        thickness = zt - zb
+        log("Готово: %s (%.1f МБ), толщина платы %.2f мм" % (out_path, os.path.getsize(out_path) / 1e6, thickness))
+        return {"path": out_path, "thickness_mm": thickness}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_project(project, pcb, out, opt, log):
+    """Полная цепочка: проект Altium -> итоговый STEP."""
+    x2 = opt.get("altium_exe") or altium_export.find_altium()
+    if not x2:
+        raise RuntimeError("Не найден Altium Designer (X2.EXE). Укажите путь в настройках.")
+    if altium_export.altium_running():
+        raise RuntimeError("Altium Designer уже запущен. Сохраните работу и закройте его: "
+                           "программа сама откроет и закроет Altium.")
+    work = tempfile.mkdtemp(prefix="pcb_step_plus_altium_")
+    try:
+        log("Выгрузка из Altium (окно Altium откроется и закроется само)")
+        libs = model_libraries(project, opt, log)
+        step, gdir = altium_export.run(x2, project, pcb, work, copper=opt["copper"],
+                                       timeout=opt["altium_timeout_s"], log=log, libs=libs)
+        board = os.path.splitext(os.path.basename(pcb))[0]
+        out_dir = out or os.path.dirname(project)
+        return build_formats(step, gdir, out_dir, board, opt, log, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def output_paths(out_dir, board, opt):
+    """Пути результатов по выбранным форматам: {"214": ..., "242": ..., "prt": ...}."""
+    base = os.path.join(out_dir, opt["output_name"].format(board=board))
+    names = {"214": base + "_214.step", "242": base + "_242.step", "prt": base + ".prt"}
+    return {f: names[f] for f in opt.get("formats", ["214"]) if f in names}
+
+
+def build_formats(step, gdir, out_dir, board, opt, log, work):
+    """Собрать STEP AP214 и из него — выбранные форматы. Возвращает
+    {"paths": [пути], "thickness_mm": ...}."""
+    targets = output_paths(out_dir, board, opt)
+    if not targets:
+        raise RuntimeError("Не выбран ни один формат")
+    p214 = targets.get("214") or os.path.join(work, board + "_214.step")
+    res = build(step, gdir, p214, board, opt, log)
+    paths = [p214] if "214" in targets else []
+    if "242" in targets:
+        step_merge.to_ap242(p214, targets["242"])
+        log("STEP AP242: %s (%.1f МБ)" % (targets["242"], os.path.getsize(targets["242"]) / 1e6))
+        paths.append(targets["242"])
+    if "prt" in targets:
+        import nx_export
+        try:
+            nx_export.step_to_prt(p214, targets["prt"], nx_dir=opt.get("nx_dir") or None, log=log)
+            log("NX PRT: %s (%.1f МБ)" % (targets["prt"], os.path.getsize(targets["prt"]) / 1e6))
+            paths.append(targets["prt"])
+        except Exception as e:
+            # STEP уже готовы — не теряем их из-за NX
+            if not paths:
+                keep = os.path.join(out_dir, board + "_214.step")
+                shutil.copyfile(p214, keep)
+                paths.append(keep)
+                log("PRT не получился, сохранён STEP AP214: " + keep)
+            raise RuntimeError("%s\n\nУже сохранено:\n%s" % (e, "\n".join(paths)))
+    return {"paths": paths, "thickness_mm": res["thickness_mm"]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Проект Altium -> STEP одной деталью с шелкографией")
+    ap.add_argument("--project", help="проект .PrjPcb")
+    ap.add_argument("--pcb", help="плата .PcbDoc (если в проекте несколько)")
+    ap.add_argument("--step", help="готовый STEP из Altium (вместо --project)")
+    ap.add_argument("--gerber", help="папка Gerber (вместе с --step)")
+    ap.add_argument("--out", help="папка или файл результата")
+    ap.add_argument("--copper", action="store_true")
+    ap.add_argument("--board-color", help="цвет платы r,g,b (0..1), например 0.05,0.2,0.55")
+    ap.add_argument("--formats", default="214", help="через запятую: 214,242,prt")
+    ap.add_argument("--silk", choices=["surface", "solid"], default="surface")
+    a = ap.parse_args()
+    opt = dict(DEFAULTS)
+    opt["copper"] = a.copper
+    opt["formats"] = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
+    opt["silk_mode"] = a.silk
+    if a.board_color:
+        opt["board_color"] = [float(x) for x in a.board_color.split(",")]
+    log = Logger()
+    if a.project:
+        pcb = a.pcb or altium_export.default_pcb(a.project)
+        run_project(a.project, pcb, a.out, opt, log)
+    elif a.step and a.gerber:
+        # отладка без Altium: результат в папку --out (по умолчанию рядом с входным STEP)
+        name = os.path.splitext(os.path.basename(a.step))[0]
+        out_dir = a.out or os.path.dirname(os.path.abspath(a.step))
+        work = tempfile.mkdtemp(prefix="pcb_step_plus_")
+        try:
+            build_formats(a.step, a.gerber, out_dir, name + "_out", opt, log, work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    else:
+        ap.error("нужен --project или пара --step и --gerber")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,429 @@
+# -*- coding: utf-8 -*-
+"""
+Выгрузка STEP и Gerber из проекта Altium Designer без участия пользователя.
+
+Как работает:
+  1. во временной папке создаётся OutJob с двумя выгрузками:
+     Gerber (шелкография, маска, контур; по желанию медь) и STEP (Export As Single Part);
+  2. там же создаётся скрипт DelphiScript: открыть проект и OutJob, запустить
+     выгрузку, записать журнал и закрыть Altium;
+  3. Altium запускается командой  X2.EXE -RScriptingSystem:RunScript(...)
+Проект пользователя не меняется: OutJob в него не добавляется и не сохраняется.
+"""
+
+import ctypes
+import glob
+import os
+import subprocess
+import time
+from ctypes import wintypes
+
+# Коды слоёв в OutJob (Plot.Set), проверены по расширениям получившихся файлов
+LAYER_CODES = {
+    "top_layer": 16777217, "bottom_layer": 16842751,
+    "top_overlay": 16973830, "bottom_overlay": 16973831,
+    "top_solder": 16973834, "bottom_solder": 16973835,
+}
+
+GERBER_CFG = (
+    "AddToAllLayerClasses.Set= |AddToAllPlots.Set=SerializeLayerHash.Version~2,ClassName~TLayerToBoolean|"
+    "CentrePlots=False|DrillDrawingSymbol=GraphicsSymbol|DrillDrawingSymbolSize=500000|EmbeddedApertures=True|"
+    "FilmBorderSize=10000000|FilmXSize=200000000|FilmYSize=160000000|FlashAllFills=False|FlashPadShapes=True|"
+    "G54OnApertureChange=False|GenerateDRCRulesFile=False|GenerateReliefShapes=True|GenerateReports=False|"
+    "GerberUnit=Metric|IncludeUnconnectedMidLayerPads=False|LayerClassesMirror.Set= |LayerClassesPlot.Set= |"
+    "LeadingAndTrailingZeroesMode=SuppressLeadingZeroes|MaxApertureSize=2500000|MergePadAndRegion=False|"
+    "MinusApertureTolerance=50|Mirror.Set=SerializeLayerHash.Version~2,ClassName~TLayerToBoolean|"
+    "MirrorDrillDrawingPlots=False|MirrorDrillGuidePlots=False|NoRegularPolygons=False|NumberOfDecimals=5|"
+    "OptimizeChangeLocationCommands=True|OriginPosition=Relative|OutputFormat=Different|Panelize=False|"
+    "Plot.Set=SerializeLayerHash.Version~2,ClassName~TLayerToBoolean,{plot}|PlotBoardProfile=True|"
+    "PlotBoardProfileFileName= |PlotPositivePlaneLayers=False|PlotUsedDrillDrawingLayerPairs=False|"
+    "PlotUsedDrillGuideLayerPairs=False|PlusApertureTolerance=50|Record=GerberView|SoftwareArcs=False|"
+    "Sorted=False|DocumentPath={pcb}"
+)
+
+STEP_CFG = (
+    "Record=ExportSTEPView|ExportComponentOptions=0|ExportModelsOption=2|ExportHolesOption=0|"
+    "CanSelectPrimitives=False|IncludeMechanicalPadHoles=True|IncludeElectricalPadHoles=True|"
+    "IncludeFreePadHoles=True|ExportFoldedBoard=False|ExportFoldedBoardRate=100|ComponentSuffixType=0|"
+    "ComponentSuffix= |ExportCopperOption=0|ExportCopperLayer=1|ExportPadAndViaBarrelsOnly=False|"
+    "IgnoreBoardCopperLayerColors=False|ExportAsSinglePart=True|DocumentPath={pcb}"
+)
+
+MEDIUM = "pcb_step_plus"
+
+
+def make_outjob(path, pcb_path, out_dir, copper=False, gerber=True, step=True):
+    """OutJob с выгрузками Gerber и/или STEP в папку out_dir."""
+    layers = ["top_overlay", "bottom_overlay", "top_solder", "bottom_solder"]
+    if copper:
+        layers += ["top_layer", "bottom_layer"]
+    plot = ",".join("%d~1" % LAYER_CODES[k] for k in layers)
+    pcb_name = os.path.basename(pcb_path)
+    outputs = []
+    if gerber:
+        outputs.append(("Gerber", "Gerber Files", "Fabrication", GERBER_CFG.format(plot=plot, pcb=pcb_path)))
+    if step:
+        outputs.append(("ExportSTEP", "STEP", "Export", STEP_CFG.format(pcb=pcb_path)))
+    lines = [
+        "[OutputJobFile]", "Version=1.0", "Caption=", "Description=",
+        "[OutputGroup1]", "Name=" + os.path.basename(path), "Description=",
+        "TargetOutputMedium=" + MEDIUM, "VariantName=[No Variations]", "VariantScope=1",
+        "CurrentConfigurationName=", "TargetPrinter=Virtual Printer",
+        "PrinterOptions=Record=PrinterOptions|Copies=1|Duplex=1|TrueTypeOptions=3|Collate=1|PrintJobKind=1|PrintWhat=1",
+        "OutputMedium1=" + MEDIUM, "OutputMedium1_Type=GeneratedFiles",
+    ]
+    for n, (otype, oname, ocat, cfg) in enumerate(outputs, start=1):
+        lines += [
+            "OutputType%d=%s" % (n, otype), "OutputName%d=%s" % (n, oname), "OutputCategory%d=%s" % (n, ocat),
+            "OutputDocumentPath%d=%s" % (n, pcb_name), "OutputVariantName%d=" % n, "OutputEnabled%d=1" % n,
+            "OutputEnabled%d_OutputMedium1=%d" % (n, n), "OutputDefault%d=0" % n,
+            "Configuration%d_Name1=OutputConfigurationParameter1" % n,
+            "Configuration%d_Item1=%s" % (n, cfg),
+        ]
+    lines += [
+        "[GeneratedFilesSettings]",
+        "RelativeOutputPath1=" + out_dir.rstrip("\\") + "\\", "OpenOutputs1=0", "AddToProject1=0",
+        "TimestampFolder1=0", "UseOutputName1=0", "OpenODBOutput1=0", "OpenGerberOutput1=0",
+        "OpenNCDrillOutput1=0", "OpenIPCOutput1=0", "EnableReload1=0",
+    ]
+    with open(path, "w", encoding="mbcs", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def _pas_str(s):
+    return "'" + s.replace("'", "''") + "'"
+
+
+def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step, libs=(), quit_after=True):
+    """Скрипт DelphiScript + проект скрипта .PrjScr. Пути вшиваются в текст.
+    Порядок: Gerber с исходной платы -> обновление компонентов из библиотек (в памяти)
+    -> STEP. Так шелкография остаётся как на реальной плате, а 3D-модели берутся свежие."""
+    # Имя процедуры не должно совпадать со словами Delphi (Export, Program и т.п.):
+    # иначе парсер AD25 выдаёт "Program name expected". Журнал передаётся в Log параметром.
+    pas = r"""Procedure Log(SL : TStringList; Msg : String);
+Begin
+  SL.Add(DateTimeToStr(Now) + '  ' + Msg);
+  SL.SaveToFile(%(log)s);
+End;
+
+Procedure RunOutJob(SL : TStringList; JobPath : String);
+Var
+  Doc : IServerDocument;
+Begin
+  Doc := Client.OpenDocument('OUTPUTJOB', JobPath);
+  If Doc = Nil Then
+  Begin
+    Log(SL, 'ERROR outjob not opened: ' + JobPath);
+    Exit;
+  End;
+  Client.ShowDocument(Doc);
+  ResetParameters;
+  AddStringParameter('Action', 'Run');
+  AddStringParameter('ObjectKind', 'OutputBatch');
+  AddStringParameter('OutputMedium', %(medium)s);
+  AddStringParameter('PromptOverwrite', 'FALSE');
+  AddStringParameter('OpenOutput', 'FALSE');
+  RunProcess('WorkspaceManager:GenerateReport');
+  Log(SL, 'generated: ' + JobPath);
+  Client.CloseDocument(Doc);
+End;
+
+
+// Число компонентов платы, у которых посадочное место есть в библиотеке (для журнала).
+Function CountMatched(Board : IPCB_Board; Lib : IPCB_Library) : Integer;
+Var
+  It   : IPCB_BoardIterator;
+  Comp : IPCB_Component;
+  N    : Integer;
+Begin
+  N := 0;
+  It := Board.BoardIterator_Create;
+  It.AddFilter_ObjectSet(MkSet(eComponentObject));
+  It.AddFilter_LayerSet(AllLayers);
+  It.AddFilter_Method(eProcessAll);
+  Comp := It.FirstPCBObject;
+  While Comp <> Nil Do
+  Begin
+    If Lib.GetComponentByName(Comp.Pattern) <> Nil Then N := N + 1;
+    Comp := It.NextPCBObject;
+  End;
+  Board.BoardIterator_Destroy(It);
+  Result := N;
+End;
+
+// Обновить посадочные места платы из библиотеки LibPath штатной командой
+// «Update PCB With All Footprints» (PCB:UpdateFootprints Mode=All). Она показывает окно
+// «Component(s) Update Options» — его нажимает OK программа снаружи (altium_export.py).
+// Компоненты, посадочных мест которых нет в библиотеке, не меняются.
+Procedure UpdateFromLib(SL : TStringList; PcbDoc : IServerDocument; Board : IPCB_Board; LibPath : String);
+Var
+  LibDoc : IServerDocument;
+  Lib    : IPCB_Library;
+Begin
+  LibDoc := Client.OpenDocument('PCBLIB', LibPath);
+  If LibDoc = Nil Then Begin Log(SL, 'WARN library not opened: ' + LibPath); Exit; End;
+  Lib := PCBServer.GetPCBLibraryByPath(LibPath);
+  If Lib <> Nil Then Log(SL, 'library ' + LibPath + ': components with footprint in library ' +
+                          IntToStr(CountMatched(Board, Lib)));
+  Client.ShowDocument(LibDoc);
+  ResetParameters;
+  AddStringParameter('Mode', 'All');
+  RunProcess('PCB:UpdateFootprints');
+  Log(SL, 'library applied: ' + LibPath);
+  Client.ShowDocument(PcbDoc);
+End;
+
+Procedure RunExport;
+Var
+  SL     : TStringList;
+  WS     : IWorkspace;
+  Prj    : IProject;
+  PcbDoc : IServerDocument;
+  Board  : IPCB_Board;
+Begin
+  SL := TStringList.Create;
+  Log(SL, 'start');
+  PcbDoc := Nil;
+  Try
+    WS := GetWorkspace;
+    Prj := WS.DM_OpenProject(%(prj)s, True);
+    If Prj = Nil Then Log(SL, 'ERROR project not opened') Else Log(SL, 'project opened');
+    PcbDoc := Client.OpenDocument('PCB', %(pcb)s);
+    If PcbDoc = Nil Then Log(SL, 'ERROR pcb not opened') Else Client.ShowDocument(PcbDoc);
+    RunOutJob(SL, %(job_g)s);
+    Board := PCBServer.GetPCBBoardByPath(%(pcb)s);
+    If Board = Nil Then Log(SL, 'WARN board interface nil, libraries skipped') Else
+    Begin
+%(libs)s
+    End;
+    If PcbDoc <> Nil Then Client.ShowDocument(PcbDoc);
+    RunOutJob(SL, %(job_s)s);
+  Except
+    Log(SL, 'ERROR exception');
+  End;
+  // плата изменилась только в памяти (обновление из библиотек) — не сохраняем,
+  // иначе при выходе Altium спросит про сохранение и автоматика встанет
+  If PcbDoc <> Nil Then PcbDoc.Modified := False;
+  Log(SL, 'finish');
+  SL.Free;
+  %(quit)s
+End;
+""" % {"log": _pas_str(log_path), "prj": _pas_str(project), "pcb": _pas_str(pcb_path),
+       "job_g": _pas_str(outjob_gerber), "job_s": _pas_str(outjob_step),
+       "medium": _pas_str(MEDIUM), "detail": 5,
+       "libs": "\n".join("      UpdateFromLib(SL, PcbDoc, Board, %s);" % _pas_str(l) for l in libs),
+       "quit": "ResetParameters; RunProcess('Client:QuitFromEDAClient');" if quit_after else ""}
+    pas_path = os.path.join(folder, "pcb_step_plus.pas")
+    prj_path = os.path.join(folder, "pcb_step_plus.PrjScr")
+    with open(pas_path, "w", encoding="mbcs", newline="\r\n") as f:
+        f.write(pas)
+    with open(prj_path, "w", encoding="mbcs", newline="\r\n") as f:
+        f.write("[Design]\nVersion=1.0\n[Document1]\nDocumentPath=pcb_step_plus.pas\n")
+    return prj_path
+
+
+def make_temp_project(path, pcb_path, outjobs, libs=()):
+    """Временный проект: плата пользователя (по полному пути, не копируется), наши OutJob
+    и библиотеки посадочных мест. Проект пользователя не открывается и не меняется.
+    Без проекта OutJob не видит плату как источник данных и ничего не выгружает."""
+    docs = [pcb_path] + list(outjobs) + list(libs)
+    with open(path, "w", encoding="mbcs", newline="\r\n") as f:
+        f.write("[Design]\nVersion=1.0\n")
+        for i, d in enumerate(docs, start=1):
+            f.write("[Document%d]\nDocumentPath=%s\n" % (i, d))
+
+
+def find_altium():
+    """Путь к X2.EXE самой новой установленной версии Altium Designer.
+    Altium пишет установки в HKLM\\SOFTWARE\\Altium\\Builds\\<имя>: ProgramsInstallPath, Version."""
+    import winreg
+    found = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Altium\Builds")
+    except OSError:
+        root = None
+    if root is not None:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                k = winreg.OpenKey(root, sub)
+                path = winreg.QueryValueEx(k, "ProgramsInstallPath")[0]
+                ver = winreg.QueryValueEx(k, "Version")[0]
+                exe = os.path.join(path, "X2.EXE")
+                if os.path.exists(exe):
+                    found.append((tuple(int(x) for x in ver.split(".") if x.isdigit()), exe))
+            except OSError:
+                pass
+    if not found:
+        for exe in glob.glob(r"C:\Program Files\Altium\AD*\X2.EXE"):
+            found.append(((0,), exe))
+    return max(found)[1] if found else None
+
+
+def project_pcbs(project):
+    """Платы (.PcbDoc) проекта — полные пути, в порядке файла проекта."""
+    base = os.path.dirname(os.path.abspath(project))
+    out = []
+    with open(project, encoding="mbcs", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("DocumentPath=") and line.lower().endswith(".pcbdoc"):
+                p = line.split("=", 1)[1]
+                full = os.path.normpath(p if os.path.isabs(p) else os.path.join(base, p))
+                out.append(full)
+    return out
+
+
+def default_pcb(project):
+    """Плата по умолчанию: с тем же именем, что и проект, иначе первая в проекте."""
+    pcbs = project_pcbs(project)
+    if not pcbs:
+        raise RuntimeError("В проекте нет плат .PcbDoc: " + project)
+    stem = os.path.splitext(os.path.basename(project))[0].lower()
+    return next((p for p in pcbs if os.path.splitext(os.path.basename(p))[0].lower() == stem), pcbs[0])
+
+
+def altium_running():
+    # вывод tasklist в кодировке консоли (OEM), поэтому декодируем явно
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq X2.EXE", "/NH"], capture_output=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return b"X2.EXE" in out.stdout.upper()
+
+
+def project_pcblibs(project):
+    """Библиотеки посадочных мест (.PcbLib), подключённые к проекту, — полные пути
+    (только существующие на диске)."""
+    base = os.path.dirname(os.path.abspath(project))
+    out = []
+    with open(project, encoding="mbcs", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("DocumentPath=") and line.lower().endswith(".pcblib"):
+                p = line.split("=", 1)[1]
+                full = os.path.normpath(p if os.path.isabs(p) else os.path.join(base, p))
+                out.append(full)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Окна Altium во время выгрузки (Windows API через ctypes)
+# ---------------------------------------------------------------------------
+# Окна, в которых программа сама нажимает кнопку: заголовок -> текст кнопки.
+AUTO_PRESS = {"Component(s) Update Options": "OK"}
+
+_user32 = ctypes.windll.user32
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_BM_CLICK = 0x00F5
+
+
+def _wtext(h):
+    n = _user32.GetWindowTextLengthW(h)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    _user32.GetWindowTextW(h, buf, n + 1)
+    return buf.value
+
+
+def _wclass(h):
+    buf = ctypes.create_unicode_buffer(256)
+    _user32.GetClassNameW(h, buf, 256)
+    return buf.value
+
+
+def _top_windows():
+    out = []
+
+    def cb(h, _):
+        if _user32.IsWindowVisible(h):
+            out.append(h)
+        return True
+    _user32.EnumWindows(_WNDENUMPROC(cb), 0)
+    return out
+
+
+def _children(h):
+    out = []
+
+    def cb(c, _):
+        out.append(c)
+        return True
+    _user32.EnumChildWindows(h, _WNDENUMPROC(cb), 0)
+    return out
+
+
+def handle_dialogs(seen, log):
+    """Нажать OK в известных окнах Altium; про остальные диалоги — записать в журнал.
+    Возвращает текст окна ошибки скрипта ('Error'), если оно появилось, иначе None."""
+    for h in _top_windows():
+        title = _wtext(h)
+        if title in AUTO_PRESS:
+            want = AUTO_PRESS[title]
+            for c in _children(h):
+                if _wtext(c).replace("&", "") == want and "BUTTON" in _wclass(c).upper():
+                    _user32.SendMessageW(c, _BM_CLICK, 0, 0)
+                    log("  Altium: окно «%s» — нажато %s" % (title, want))
+                    break
+            else:
+                # кнопка не найдена как отдельное окно: Enter по умолчанию нажимает OK
+                _user32.SetForegroundWindow(h)
+                _user32.PostMessageW(h, 0x0100, 0x0D, 0)      # WM_KEYDOWN, VK_RETURN
+                _user32.PostMessageW(h, 0x0101, 0x0D, 0)      # WM_KEYUP
+                log("  Altium: окно «%s» — нажат Enter" % title)
+            continue
+        cls = _wclass(h)
+        if cls in ("TMessageForm", "#32770") and h not in seen:
+            seen.add(h)
+            texts = [t for t in (_wtext(c) for c in _children(h)) if t]
+            log("  Altium показал окно «%s»: %s" % (title, " | ".join(texts)))
+            if title.strip().lower() == "error":
+                return " | ".join(texts) or "(без текста)"
+    return None
+
+
+def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=print, libs=()):
+    """Выгрузить STEP и Gerber. Возвращает (путь_к_step, папка_gerber)."""
+    out_dir = os.path.join(work_dir, "out")
+    os.makedirs(out_dir, exist_ok=True)
+    log_path = os.path.join(work_dir, "altium_log.txt")
+    job_g = os.path.join(work_dir, "pcb_step_plus_gerber.OutJob")
+    job_s = os.path.join(work_dir, "pcb_step_plus_step.OutJob")
+    make_outjob(job_g, pcb_path, out_dir, copper, gerber=True, step=False)
+    make_outjob(job_s, pcb_path, out_dir, copper, gerber=False, step=True)
+    libs = [l for l in libs if os.path.exists(l)]
+    tmp_prj = os.path.join(work_dir, "pcb_step_plus_tmp.PrjPcb")
+    make_temp_project(tmp_prj, pcb_path, [job_g, job_s], libs)
+    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job_g, job_s, libs)
+    arg = '-RScriptingSystem:RunScript(ProjectName="%s"|ProcName="pcb_step_plus.pas>RunExport")' % prj
+    log("Запуск Altium: " + x2_exe)
+    proc = subprocess.Popen('"%s" %s' % (x2_exe, arg))
+    t0 = time.time()
+    seen = set()
+    while time.time() - t0 < timeout:
+        time.sleep(1)
+        err = handle_dialogs(seen, log)
+        if err:
+            raise RuntimeError("Altium показал ошибку и остановился:\n%s\n\n"
+                               "Нажмите OK в окне Altium и закройте его без сохранения." % err)
+        if os.path.exists(log_path):
+            with open(log_path, encoding="mbcs", errors="replace") as f:
+                txt = f.read()
+            if "finish" in txt and proc.poll() is not None:
+                break
+        if proc.poll() is not None and time.time() - t0 > 30 and not altium_running():
+            break
+    else:
+        raise TimeoutError("Altium не закончил выгрузку за %d с" % timeout)
+    txt = open(log_path, encoding="mbcs", errors="replace").read() if os.path.exists(log_path) else ""
+    if "ERROR" in txt or "finish" not in txt:
+        raise RuntimeError("Altium сообщил об ошибке:\n" + txt)
+    steps = glob.glob(os.path.join(out_dir, "**", "*.step"), recursive=True) + \
+        glob.glob(os.path.join(out_dir, "**", "*.stp"), recursive=True)
+    if not steps:
+        raise RuntimeError("Altium не создал STEP. Журнал:\n" + txt)
+    gerber_dir = os.path.dirname(next(iter(glob.glob(os.path.join(out_dir, "**", "*.GTO"), recursive=True)
+                                         + glob.glob(os.path.join(out_dir, "**", "*.GBO"), recursive=True)), steps[0]))
+    return steps[0], gerber_dir
