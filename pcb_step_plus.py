@@ -19,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -242,25 +243,103 @@ def build(step_path, gerber_dir, out_path, name, opt, log):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def run_project(project, pcb, out, opt, log):
-    """Полная цепочка: проект Altium -> итоговый STEP."""
+def _altium_exe(opt):
     x2 = opt.get("altium_exe") or altium_export.find_altium()
     if not x2:
         raise RuntimeError("Не найден Altium Designer (X2.EXE). Укажите путь в настройках.")
     if altium_export.altium_running():
         raise RuntimeError("Altium Designer уже запущен. Сохраните работу и закройте его: "
                            "программа сама откроет и закроет Altium.")
+    return x2
+
+
+def altium_stage(x2, project, pcb, work, opt, log):
+    """Этап 1: выгрузка STEP и Gerber из Altium во временную папку work."""
+    log("Выгрузка из Altium (окно Altium откроется и закроется само)")
+    libs = model_libraries(project, opt, log)
+    return altium_export.run(x2, project, pcb, work, copper=opt["copper"],
+                             timeout=opt["altium_timeout_s"], log=log, libs=libs)
+
+
+def board_name(pcb):
+    return os.path.splitext(os.path.basename(pcb))[0]
+
+
+def run_project(project, pcb, out, opt, log):
+    """Полная цепочка: проект Altium -> итоговые файлы (одна плата)."""
+    x2 = _altium_exe(opt)
     work = tempfile.mkdtemp(prefix="pcb_step_plus_altium_")
     try:
-        log("Выгрузка из Altium (окно Altium откроется и закроется само)")
-        libs = model_libraries(project, opt, log)
-        step, gdir = altium_export.run(x2, project, pcb, work, copper=opt["copper"],
-                                       timeout=opt["altium_timeout_s"], log=log, libs=libs)
-        board = os.path.splitext(os.path.basename(pcb))[0]
+        step, gdir = altium_stage(x2, project, pcb, work, opt, log)
         out_dir = out or os.path.dirname(project)
-        return build_formats(step, gdir, out_dir, board, opt, log, work)
+        return build_formats(step, gdir, out_dir, board_name(pcb), opt, log, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _wait_altium_closed(seconds=60):
+    """Altium после выхода ещё несколько секунд висит в процессах — ждём перед следующей платой."""
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        if not altium_export.altium_running():
+            return True
+        time.sleep(2)
+    return False
+
+
+def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
+    """Несколько плат подряд. jobs — список (проект, плата).
+
+    Altium работает только по одной плате за раз (два экземпляра с автоматизацией
+    ненадёжны), поэтому этап Altium идёт по очереди. Сборка STEP (этап 2) идёт в
+    отдельном потоке, пока Altium выгружает следующую плату.
+    Ошибка одной платы не останавливает остальные.
+
+    status(i, state, info) вызывается при смене состояния платы i:
+      "altium", "build", "done" (info = результат build_formats), "error" (info = текст).
+    Возвращает список: для каждой платы {"paths", "thickness_mm"} или {"error": текст}.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    x2 = _altium_exe(opt)
+    results = [None] * len(jobs)
+    pool = ThreadPoolExecutor(max_workers=1)     # одна сборка за раз: OCP грузит процессор и память
+
+    def build_job(i, project, board, step, gdir, work, blog):
+        status(i, "build")
+        try:
+            out_dir = out or os.path.dirname(project)
+            results[i] = build_formats(step, gdir, out_dir, board, opt, blog, work)
+            status(i, "done", results[i])
+        except Exception as e:
+            blog(traceback.format_exc())
+            results[i] = {"error": str(e)}
+            status(i, "error", str(e))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    try:
+        for i, (project, pcb) in enumerate(jobs):
+            board = board_name(pcb)
+            blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+            if i > 0 and not _wait_altium_closed():
+                msg = "Altium не закрылся после предыдущей платы — выгрузка пропущена"
+                results[i] = {"error": msg}
+                status(i, "error", msg)
+                continue
+            status(i, "altium")
+            work = tempfile.mkdtemp(prefix="pcb_step_plus_altium_")
+            try:
+                step, gdir = altium_stage(x2, project, pcb, work, opt, blog)
+            except Exception as e:
+                blog(traceback.format_exc())
+                shutil.rmtree(work, ignore_errors=True)
+                results[i] = {"error": str(e)}
+                status(i, "error", str(e))
+                continue
+            pool.submit(build_job, i, project, board, step, gdir, work, blog)
+    finally:
+        pool.shutdown(wait=True)
+    return results
 
 
 def output_paths(out_dir, board, opt):

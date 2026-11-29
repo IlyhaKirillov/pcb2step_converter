@@ -41,12 +41,14 @@ BOARD_COLORS = {
 
 # Подсказки к пунктам окна (появляются при наведении на «?»)
 HELP = {
-    "project": "Файл проекта Altium (.PrjPcb).\n\n"
-               "Программа сама откроет Altium, выгрузит данные и закроет его. Перед запуском "
-               "сохраните работу и закройте Altium.\n\nВаш проект и плата не изменяются.",
-    "pcb": "Если в проекте несколько плат — выберите нужную.\n"
-           "По умолчанию выбирается плата с тем же именем, что и проект.",
-    "out": "Куда сохранить результат. Если поле пустое — в папку проекта.\n\n"
+    "boards": "Платы, которые нужно выгрузить. «Добавить проекты…» — выберите один или несколько "
+              "файлов проекта Altium (.PrjPcb). Если в проекте несколько плат, программа спросит, какие взять.\n\n"
+              "Платы выгружаются по очереди: Altium обрабатывает одну плату за раз, а пока он работает "
+              "со следующей, программа уже собирает STEP предыдущей. Если одна плата не получилась, "
+              "остальные всё равно выгрузятся.\n\n"
+              "Программа сама откроет Altium, выгрузит данные и закроет его. Перед запуском "
+              "сохраните работу и закройте Altium. Ваши проекты и платы не изменяются.",
+    "out": "Куда сохранить результат. Если поле пустое — каждая плата в папку своего проекта.\n\n"
            "К имени файла дописывается формат: ПЛАТА_214.step, ПЛАТА_242.step, ПЛАТА.prt.\n"
            "Если такой файл уже есть, программа спросит, заменить ли его.",
     "lib": "Библиотека посадочных мест BRT (обычно BRT_Components.PcbLib).\n\n"
@@ -187,28 +189,54 @@ class App(tk.Tk):
         last = load_last()
         self.q = queue.Queue()
         self.worker = None
-        self.pcb_paths = []
 
         pad = {"padx": 8, "pady": 4}
         frm = ttk.Frame(self)
         frm.pack(fill="both", expand=True, padx=8, pady=8)
         frm.columnconfigure(1, weight=1)
 
-        label_with_help(frm, 0, "Проект Altium (.PrjPcb):", HELP["project"], pad)
-        self.v_project = tk.StringVar(value=last.get("project", ""))
-        ttk.Entry(frm, textvariable=self.v_project).grid(row=0, column=1, sticky="ew", **pad)
-        ttk.Button(frm, text="Обзор…", command=self.pick_project).grid(row=0, column=2, **pad)
-
-        label_with_help(frm, 1, "Плата (.PcbDoc):", HELP["pcb"], pad)
-        self.v_pcb = tk.StringVar()
-        self.cb_pcb = ttk.Combobox(frm, textvariable=self.v_pcb, state="readonly")
-        self.cb_pcb.grid(row=1, column=1, columnspan=2, sticky="ew", **pad)
+        # список плат: можно добавить несколько проектов, выгружаются по очереди
+        lf = label_with_help(frm, 0, "Платы:", HELP["boards"], pad)
+        lf.grid_configure(sticky="nw")
+        tf = ttk.Frame(frm)
+        tf.grid(row=0, column=1, rowspan=2, sticky="nsew", **pad)
+        tf.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(tf, columns=("board", "status", "thick", "project"), show="headings",
+                                 height=5, selectmode="extended")
+        for col, title, w, st in (("board", "Плата", 140, False), ("status", "Состояние", 120, False),
+                                  ("thick", "Толщина", 70, False), ("project", "Проект", 300, True)):
+            self.tree.heading(col, text=title, anchor="w")
+            self.tree.column(col, width=w, stretch=st, anchor="w")
+        self.tree.tag_configure("bad", foreground="red")
+        self.tree.tag_configure("ok", foreground="#1a7f37")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=sb.set)
+        bf = ttk.Frame(frm)
+        bf.grid(row=0, column=2, rowspan=2, sticky="n", **pad)
+        self.btn_add = ttk.Button(bf, text="Добавить проекты…", command=self.add_projects)
+        self.btn_add.pack(fill="x")
+        self.btn_del = ttk.Button(bf, text="Убрать", command=self.remove_selected)
+        self.btn_del.pack(fill="x", pady=(4, 0))
+        self.btn_clear = ttk.Button(bf, text="Очистить", command=self.clear_jobs)
+        self.btn_clear.pack(fill="x", pady=(4, 0))
+        self.jobs = []                       # [(проект, плата)] в порядке списка
+        for prj, pcb in last.get("jobs", []):
+            if os.path.exists(prj) and os.path.exists(pcb):
+                self.add_job(prj, pcb)
+        if not self.jobs and last.get("project") and os.path.exists(last["project"]):
+            # last.json старой версии (одна плата)
+            try:
+                self.add_job(last["project"], last.get("pcb") or altium_export.default_pcb(last["project"]))
+            except Exception:
+                pass
 
         label_with_help(frm, 2, "Папка для выгрузки:", HELP["out"], pad)
         self.v_out = tk.StringVar(value=last.get("out", ""))
         ttk.Entry(frm, textvariable=self.v_out).grid(row=2, column=1, sticky="ew", **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
-        ttk.Label(frm, text="Если папку не указать, файлы сохранятся в папку проекта",
+        ttk.Label(frm, text="Если папку не указать, каждая плата сохранится в папку своего проекта",
                   foreground="#777").grid(row=3, column=1, sticky="w", padx=8)
 
         # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
@@ -238,7 +266,7 @@ class App(tk.Tk):
 
         # толщина — только для информации: берётся из стека слоёв Altium
         label_with_help(frm, 7, "Толщина платы:", HELP["thickness"], pad)
-        self.v_thick = tk.StringVar(value="станет известна после выгрузки (из стека слоёв Altium)")
+        self.v_thick = tk.StringVar(value="появится в списке плат после выгрузки (из стека слоёв Altium)")
         self.lbl_thick = ttk.Label(frm, textvariable=self.v_thick)
         self.lbl_thick.grid(row=7, column=1, columnspan=2, sticky="w", **pad)
 
@@ -280,9 +308,7 @@ class App(tk.Tk):
         self.txt.grid(row=13, column=0, columnspan=3, sticky="nsew", padx=8, pady=8)
         frm.rowconfigure(13, weight=1)
 
-        self.v_project.trace_add("write", lambda *a: self.refresh_pcbs())
-        self.refresh_pcbs(prefer=last.get("pcb"))
-        x2 = self.opt.get("altium_exe") or altium_export.find_altium()
+        x2 =self.opt.get("altium_exe") or altium_export.find_altium()
         self.log("Altium: " + (x2 or "НЕ НАЙДЕН — укажите altium_exe в settings.json"))
         self.after(200, self.poll)
 
@@ -317,11 +343,80 @@ class App(tk.Tk):
             self.swatch.configure(bg=self.cget("bg"), text="Altium")
 
     # ---------- выбор файлов ----------
-    def pick_project(self):
-        p = filedialog.askopenfilename(title="Проект Altium", filetypes=[("Проект PCB", "*.PrjPcb")],
-                                       initialdir=os.path.dirname(self.v_project.get()) or None)
-        if p:
-            self.v_project.set(os.path.normpath(p))
+    # ---------- список плат ----------
+    def add_job(self, prj, pcb):
+        key = (os.path.normcase(prj), os.path.normcase(pcb))
+        if any((os.path.normcase(a), os.path.normcase(b)) == key for a, b in self.jobs):
+            return                                       # такая плата уже в списке
+        self.jobs.append((prj, pcb))
+        self.tree.insert("", "end", values=(core.board_name(pcb), "ждёт", "", prj))
+
+    def add_projects(self):
+        start = os.path.dirname(self.jobs[-1][0]) if self.jobs else None
+        files = filedialog.askopenfilenames(title="Проекты Altium (можно выбрать несколько)",
+                                            filetypes=[("Проект PCB", "*.PrjPcb")], initialdir=start)
+        for p in files:
+            prj = os.path.normpath(p)
+            pcbs = altium_export.project_pcbs(prj)
+            if not pcbs:
+                messagebox.showwarning(APP_TITLE, "В проекте нет плат .PcbDoc:\n" + prj)
+                continue
+            if len(pcbs) > 1:
+                pcbs = self.choose_pcbs(prj, pcbs)
+            for pcb in pcbs:
+                if not os.path.exists(pcb):
+                    messagebox.showwarning(APP_TITLE, "Файл платы не найден:\n" + pcb)
+                    continue
+                self.add_job(prj, pcb)
+
+    def choose_pcbs(self, prj, pcbs):
+        """Окно выбора плат, если в проекте их несколько. По умолчанию отмечена плата с именем проекта."""
+        default = altium_export.default_pcb(prj)
+        dlg = tk.Toplevel(self)
+        dlg.title(APP_TITLE)
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        body = ttk.Frame(dlg, padding=14)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="В проекте %s несколько плат. Какие выгрузить?" % os.path.basename(prj)).pack(anchor="w")
+        vars_ = []
+        for pcb in pcbs:
+            v = tk.BooleanVar(value=pcb == default)
+            ttk.Checkbutton(body, text=os.path.basename(pcb), variable=v).pack(anchor="w", pady=1)
+            vars_.append(v)
+        chosen = []
+
+        def ok():
+            chosen.extend(p for p, v in zip(pcbs, vars_) if v.get())
+            dlg.destroy()
+        ttk.Button(body, text="OK", command=ok).pack(anchor="e", pady=(10, 0))
+        dlg.bind("<Return>", lambda e: ok())
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+        dlg.focus_set()
+        self.wait_window(dlg)
+        return chosen
+
+    def remove_selected(self):
+        items = self.tree.get_children()
+        for iid in self.tree.selection():
+            self.jobs[items.index(iid)] = None
+            self.tree.delete(iid)
+        self.jobs = [j for j in self.jobs if j]
+
+    def clear_jobs(self):
+        self.tree.delete(*self.tree.get_children())
+        self.jobs = []
+
+    def set_row(self, i, status=None, thick=None, tag=None):
+        iid = self.tree.get_children()[i]
+        vals = list(self.tree.item(iid, "values"))
+        if status is not None:
+            vals[1] = status
+        if thick is not None:
+            vals[2] = thick
+        self.tree.item(iid, values=vals, tags=(tag,) if tag else ())
+        self.tree.see(iid)
 
     def pick_lib(self):
         p = filedialog.askopenfilename(title="Библиотека посадочных мест с 3D-моделями",
@@ -334,23 +429,6 @@ class App(tk.Tk):
         p = filedialog.askdirectory(title="Папка для STEP", initialdir=self.v_out.get() or None)
         if p:
             self.v_out.set(os.path.normpath(p))
-
-    def refresh_pcbs(self, prefer=None):
-        prj = self.v_project.get()
-        self.pcb_paths = altium_export.project_pcbs(prj) if prj.lower().endswith(".prjpcb") and os.path.exists(prj) else []
-        names = [os.path.basename(p) for p in self.pcb_paths]
-        self.cb_pcb["values"] = names
-        if not names:
-            self.v_pcb.set("")
-            return
-        stem = os.path.splitext(os.path.basename(prj))[0].lower()
-        pick = None
-        if prefer and prefer in self.pcb_paths:
-            pick = os.path.basename(prefer)
-        else:
-            # по умолчанию плата с тем же именем, что и проект
-            pick = next((n for n in names if os.path.splitext(n)[0].lower() == stem), names[0])
-        self.v_pcb.set(pick)
 
     # ---------- журнал ----------
     def log(self, msg):
@@ -365,6 +443,8 @@ class App(tk.Tk):
                 kind, val = self.q.get_nowait()
                 if kind == "log":
                     self.log(val)
+                elif kind == "status":
+                    self.on_status(*val)
                 elif kind == "done":
                     self.finish(val, None)
                 elif kind == "error":
@@ -375,30 +455,38 @@ class App(tk.Tk):
 
     # ---------- запуск ----------
     def start(self):
-        prj = self.v_project.get().strip()
-        if not os.path.exists(prj):
-            messagebox.showerror(APP_TITLE, "Выберите файл проекта .PrjPcb")
+        if not self.jobs:
+            messagebox.showerror(APP_TITLE, "Добавьте хотя бы одну плату: «Добавить проекты…»")
             return
-        if not self.v_pcb.get():
-            messagebox.showerror(APP_TITLE, "В проекте не найдено ни одной платы .PcbDoc")
-            return
-        pcb = self.pcb_paths[[os.path.basename(p) for p in self.pcb_paths].index(self.v_pcb.get())]
-        if not os.path.exists(pcb):
-            messagebox.showerror(APP_TITLE, "Файл платы не найден:\n" + pcb)
+        jobs = list(self.jobs)
+        missing = [p for prj, pcb in jobs for p in (prj, pcb) if not os.path.exists(p)]
+        if missing:
+            messagebox.showerror(APP_TITLE, "Файлы не найдены:\n" + "\n".join(missing))
             return
         if altium_export.altium_running():
             messagebox.showwarning(APP_TITLE, "Altium Designer сейчас открыт.\n\n"
                                    "Сохраните работу и закройте Altium: программа сама откроет его, "
                                    "выгрузит данные и закроет.")
             return
-        out = self.v_out.get().strip() or os.path.dirname(prj)
-        board = os.path.splitext(os.path.basename(pcb))[0]
+        out_user = self.v_out.get().strip()
         opt = dict(self.opt)
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
         if not opt["formats"]:
             messagebox.showerror(APP_TITLE, "Выберите хотя бы один формат")
             return
-        exist = [p for p in core.output_paths(out, board, opt).values() if os.path.exists(p)]
+        # файлы результата всех плат; одинаковые имена в одной папке перезаписали бы друг друга
+        targets = {}
+        for prj, pcb in jobs:
+            for p in core.output_paths(out_user or os.path.dirname(prj), core.board_name(pcb), opt).values():
+                targets.setdefault(os.path.normcase(os.path.abspath(p)), []).append(p)
+        dup = [v[0] for v in targets.values() if len(v) > 1]
+        if dup:
+            messagebox.showerror(APP_TITLE, "У нескольких плат совпадут файлы результата:\n%s\n\n"
+                                 "Уберите лишнюю плату или выгрузите их в разные папки "
+                                 "(оставьте поле «Папка для выгрузки» пустым — тогда каждая "
+                                 "плата сохранится в папку своего проекта)." % "\n".join(dup))
+            return
+        exist = [v[0] for v in targets.values() if os.path.exists(v[0])]
         if exist and not messagebox.askyesno(
                 APP_TITLE, "Файлы уже существуют:\n%s\n\nЗаменить их?" % "\n".join(exist),
                 icon="warning", default="no"):
@@ -422,19 +510,25 @@ class App(tk.Tk):
         if opt["models_library"] and not os.path.exists(opt["models_library"]):
             messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
             return
-        save_last({"project": prj, "pcb": pcb, "out": self.v_out.get().strip(), "open_folder": self.v_open.get(),
+        save_last({"jobs": [list(j) for j in jobs], "out": out_user, "open_folder": self.v_open.get(),
                    "board_color_name": self.v_color.get(), "board_color_rgb": self.board_rgb,
                    "models_library": opt["models_library"], "update_models": opt["update_models"],
                    "formats": [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]})
 
-        self.btn.configure(state="disabled")
-        self.bar.configure(mode="indeterminate")
-        self.bar.start(12)
+        self.run_jobs = jobs
+        for i in range(len(jobs)):
+            self.set_row(i, status="ждёт", thick="")
+        self.set_busy(True)
+        # прогресс: у каждой платы два шага — Altium и сборка
+        self.bar.configure(mode="determinate", maximum=2 * len(jobs), value=0)
         self.log("-" * 60)
+        self.log("Плат в очереди: %d" % len(jobs))
 
         def work():
             try:
-                res = core.run_project(prj, pcb, out, opt, core.Logger(lambda m: self.q.put(("log", m))))
+                res = core.run_batch(jobs, out_user or None, opt,
+                                     core.Logger(lambda m: self.q.put(("log", m))),
+                                     status=lambda i, st, info=None: self.q.put(("status", (i, st, info))))
                 self.q.put(("done", res))
             except Exception as e:
                 self.q.put(("log", traceback.format_exc()))
@@ -443,38 +537,79 @@ class App(tk.Tk):
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 
-    def finish(self, result, error):
-        self.bar.stop()
-        self.bar.configure(mode="determinate", value=0)
-        self.btn.configure(state="normal")
+    def set_busy(self, busy):
+        st = ["disabled"] if busy else ["!disabled"]
+        for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear):
+            b.state(st)
+
+    def thickness_bad(self, th):
+        t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
+        return not (t_min - 1e-6 <= th <= t_max + 1e-6)
+
+    def on_status(self, i, state, info):
+        if state == "altium":
+            self.set_row(i, status="Altium…")
+        elif state == "build":
+            self.set_row(i, status="сборка STEP…")
+            self.bar.step(1)
+        elif state == "done":
+            th = info["thickness_mm"]
+            self.set_row(i, status="готово", thick="%.2f мм" % th,
+                         tag="bad" if self.thickness_bad(th) else "ok")
+            self.bar.step(1)
+        elif state == "error":
+            self.set_row(i, status="ошибка", tag="bad")
+            self.bar.step(1)
+
+    def finish(self, results, error):
+        self.bar.configure(value=0)
+        self.set_busy(False)
         if error:
             messagebox.showerror(APP_TITLE, "Не получилось:\n\n" + error)
             return
-        paths, th = result["paths"], result["thickness_mm"]
-        t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
-        bad = not (t_min - 1e-6 <= th <= t_max + 1e-6)
-        self.v_thick.set("%.2f мм (из стека слоёв Altium; менять там: Design » Layer Stack Manager)" % th)
-        self.lbl_thick.configure(foreground="red" if bad else "")
-        if self.v_open.get() and paths:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(paths[0])])
-        self.result_dialog("\n".join(paths), th, bad, t_min, t_max)
+        if self.v_open.get():
+            # открыть каждую папку с результатами один раз
+            opened = set()
+            for r in results:
+                if r and r.get("paths"):
+                    d = os.path.normcase(os.path.dirname(os.path.abspath(r["paths"][0])))
+                    if d not in opened:
+                        opened.add(d)
+                        subprocess.Popen(["explorer", "/select,", os.path.normpath(r["paths"][0])])
+        self.result_dialog(results)
 
-    def result_dialog(self, path, th, bad, t_min, t_max):
-        """Окно итога. messagebox не умеет красный текст, поэтому своё окно."""
+    def result_dialog(self, results):
+        """Окно итога по всем платам. messagebox не умеет красный текст, поэтому своё окно."""
+        t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
         dlg = tk.Toplevel(self)
         dlg.title(APP_TITLE)
         dlg.transient(self)
         dlg.resizable(False, False)
         body = ttk.Frame(dlg, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Готово:").pack(anchor="w")
-        ttk.Label(body, text=path, wraplength=460).pack(anchor="w", pady=(0, 10))
-        ttk.Label(body, text="Толщина платы: %.2f мм" % th).pack(anchor="w")
-        if bad:
-            tk.Label(body, fg="red", justify="left", wraplength=460, font=("Segoe UI", 9, "bold"),
-                     text="Толщина платы не соответствует реальной (ожидается %.1f–%.1f мм).\n"
-                          "Поменяйте толщину в Altium: Design » Layer Stack Manager, "
-                          "затем выгрузите STEP заново." % (t_min, t_max)).pack(anchor="w", pady=(6, 0))
+        ok = sum(1 for r in results if r and "error" not in r)
+        ttk.Label(body, text="Готово: %d из %d" % (ok, len(results)),
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 6))
+        any_bad = False
+        for (prj, pcb), r in zip(self.run_jobs, results):
+            r = r or {"error": "не выполнено"}
+            ttk.Separator(body).pack(fill="x", pady=4)
+            ttk.Label(body, text=core.board_name(pcb), font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            if "error" in r:
+                tk.Label(body, fg="red", justify="left", wraplength=520, anchor="w",
+                         text="Ошибка: " + r["error"]).pack(anchor="w")
+                continue
+            ttk.Label(body, text="\n".join(r["paths"]), wraplength=520).pack(anchor="w")
+            th = r["thickness_mm"]
+            bad = self.thickness_bad(th)
+            any_bad |= bad
+            tk.Label(body, text="Толщина платы: %.2f мм" % th, fg="red" if bad else "black",
+                     font=("Segoe UI", 9, "bold" if bad else "normal")).pack(anchor="w")
+        if any_bad:
+            tk.Label(body, fg="red", justify="left", wraplength=520, font=("Segoe UI", 9, "bold"),
+                     text="\nТолщина отмеченных красным плат не соответствует реальной "
+                          "(ожидается %.1f–%.1f мм).\nПоменяйте толщину в Altium: Design » Layer Stack "
+                          "Manager, затем выгрузите эти платы заново." % (t_min, t_max)).pack(anchor="w")
         ttk.Button(body, text="OK", command=dlg.destroy).pack(anchor="e", pady=(14, 0))
         dlg.bind("<Return>", lambda e: dlg.destroy())
         dlg.bind("<Escape>", lambda e: dlg.destroy())
@@ -490,8 +625,9 @@ def main():
         opt = load_settings()
         import argparse
         ap = argparse.ArgumentParser()
-        ap.add_argument("--project", required=True)
-        ap.add_argument("--pcb")
+        # --project можно повторять: несколько плат выгружаются по очереди
+        ap.add_argument("--project", required=True, action="append")
+        ap.add_argument("--pcb", action="append", help="плата для каждого --project (по порядку)")
         ap.add_argument("--out")
         ap.add_argument("--copper", action="store_true")
         ap.add_argument("--board-color", help="цвет платы r,g,b (0..1)")
@@ -508,17 +644,22 @@ def main():
             opt["update_models"] = False
         if a.board_color:
             opt["board_color"] = [float(x) for x in a.board_color.split(",")]
-        pcb = a.pcb or altium_export.default_pcb(a.project)
-        out = a.out or os.path.dirname(a.project)
-        log_dir = out if os.path.isdir(out) else os.path.dirname(out)
+        if a.pcb and len(a.pcb) != len(a.project):
+            ap.error("--pcb нужно указать для каждого --project или не указывать вовсе")
+        jobs = [(prj, a.pcb[k] if a.pcb else altium_export.default_pcb(prj)) for k, prj in enumerate(a.project)]
+        log_dir = a.out or os.path.dirname(os.path.abspath(a.project[0]))
         with open(os.path.join(log_dir, "pcb_step_plus.log"), "w", encoding="utf-8") as lf:
             def sink(m):
                 lf.write(m + "\n")
                 lf.flush()
             try:
-                core.run_project(a.project, pcb, out, opt, core.Logger(sink))
+                res = core.run_batch(jobs, a.out, opt, core.Logger(sink))
             except Exception:
                 lf.write(traceback.format_exc())
+                sys.exit(1)
+            for (prj, pcb), r in zip(jobs, res):
+                lf.write("ИТОГ %s: %s\n" % (core.board_name(pcb), r.get("error") or ", ".join(r["paths"])))
+            if any("error" in r for r in res):
                 sys.exit(1)
         return
     App().mainloop()
