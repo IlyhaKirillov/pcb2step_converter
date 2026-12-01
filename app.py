@@ -61,10 +61,11 @@ HELP = {
     "color": "Цвет маски платы в модели. «Как в Altium» — цвет из проекта.\n"
              "Меняет только цвет модели, на проект не влияет.\n\n"
              "На белой плате белая шелкография будет плохо видна.",
-    "thickness": "Толщина платы берётся из стека слоёв Altium (Design » Layer Stack Manager) "
-                 "и показывается после выгрузки.\n\n"
-                 "Если она вне 1.5–2.0 мм, программа предупредит красным: часто это стек Altium "
-                 "по умолчанию (0.41 мм). Исправьте стек в Altium и выгрузите заново.",
+    "thickness": "Толщина платы считается из стека слоёв Altium (Design » Layer Stack Manager) "
+                 "сразу при добавлении платы в список: медь + диэлектрик + маска, как в 3D-модели Altium. "
+                 "После выгрузки в списке остаётся толщина из готовой модели.\n\n"
+                 "Если она вне 1.5–2.0 мм, строка красная, а перед выгрузкой программа переспросит: "
+                 "часто это стек Altium по умолчанию (0.41 мм). Исправьте стек в Altium и выгрузите заново.",
     "formats": "STEP AP214 — рекомендуется всегда. Открывается в NX, Компас, Fusion, FreeCAD, "
                "AutoCAD и др. В NX импортируйте его транслятором STEP AP214: навигатор сборки пустой, "
                "а каждый компонент выделяется отдельно.\n\n"
@@ -144,6 +145,12 @@ def app_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def resource(name):
+    """Файл, упакованный в exe (папка assets), или из исходников."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", name)
+
+
 def load_settings():
     opt = json.loads(json.dumps(core.DEFAULTS))        # глубокая копия
     path = os.path.join(app_dir(), "settings.json")
@@ -184,6 +191,10 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
+        try:
+            self.iconbitmap(default=resource("icon.ico"))   # default= — и для всех дочерних окон
+        except tk.TclError:
+            pass                                             # без иконки программа тоже работает
         self.minsize(720, 480)
         self.opt = load_settings()
         last = load_last()
@@ -222,6 +233,7 @@ class App(tk.Tk):
         self.btn_clear = ttk.Button(bf, text="Очистить", command=self.clear_jobs)
         self.btn_clear.pack(fill="x", pady=(4, 0))
         self.jobs = []                       # [(проект, плата)] в порядке списка
+        self.pre_thick = {}                  # плата -> толщина по стеку слоёв (мм) или None
         for prj, pcb in last.get("jobs", []):
             if os.path.exists(prj) and os.path.exists(pcb):
                 self.add_job(prj, pcb)
@@ -266,7 +278,7 @@ class App(tk.Tk):
 
         # толщина — только для информации: берётся из стека слоёв Altium
         label_with_help(frm, 7, "Толщина платы:", HELP["thickness"], pad)
-        self.v_thick = tk.StringVar(value="появится в списке плат после выгрузки (из стека слоёв Altium)")
+        self.v_thick = tk.StringVar(value="видна в списке плат сразу после добавления (из стека слоёв Altium)")
         self.lbl_thick = ttk.Label(frm, textvariable=self.v_thick)
         self.lbl_thick.grid(row=7, column=1, columnspan=2, sticky="w", **pad)
 
@@ -350,6 +362,14 @@ class App(tk.Tk):
             return                                       # такая плата уже в списке
         self.jobs.append((prj, pcb))
         self.tree.insert("", "end", values=(core.board_name(pcb), "ждёт", "", prj))
+        self.show_pre_thick(len(self.jobs) - 1)
+
+    def show_pre_thick(self, i):
+        """Толщина по стеку слоёв из .PcbDoc (без Altium) — в строку списка; вне допуска строка красная."""
+        pcb = self.jobs[i][1]
+        th = altium_export.pcb_stack(pcb).get("total_mm")
+        self.pre_thick[os.path.normcase(pcb)] = th
+        self.set_row(i, thick="?" if th is None else "%.2f мм" % th)
 
     def add_projects(self):
         start = os.path.dirname(self.jobs[-1][0]) if self.jobs else None
@@ -410,6 +430,10 @@ class App(tk.Tk):
 
     def set_row(self, i, status=None, thick=None, tag=None):
         iid = self.tree.get_children()[i]
+        if tag is None:
+            # без явного цвета строка красная, если толщина по стеку слоёв вне допуска
+            th = self.pre_thick.get(os.path.normcase(self.jobs[i][1]))
+            tag = "bad" if th is not None and self.thickness_bad(th) else None
         vals = list(self.tree.item(iid, "values"))
         if status is not None:
             vals[1] = status
@@ -487,6 +511,22 @@ class App(tk.Tk):
                                  "плата сохранится в папку своего проекта)." % "\n".join(dup))
             return
         exist = [v[0] for v in targets.values() if os.path.exists(v[0])]
+        # толщина по стеку слоёв: перечитать (стек могли исправить в Altium после добавления)
+        thin = []
+        for i, (prj, pcb) in enumerate(jobs):
+            self.show_pre_thick(i)
+            th = self.pre_thick[os.path.normcase(pcb)]
+            if th is not None and self.thickness_bad(th):
+                thin.append("%s — %.2f мм" % (core.board_name(pcb), th))
+        if thin:
+            t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
+            if not messagebox.askyesno(
+                    APP_TITLE, "Толщина по стеку слоёв вне %.1f–%.1f мм:\n%s\n\n"
+                    "Обычно это значит, что в Altium не настроен стек слоёв "
+                    "(Design » Layer Stack Manager), и модель получится не той толщины.\n\n"
+                    "Всё равно выгрузить?" % (t_min, t_max, "\n".join(thin)),
+                    icon="warning", default="no"):
+                return
         if exist and not messagebox.askyesno(
                 APP_TITLE, "Файлы уже существуют:\n%s\n\nЗаменить их?" % "\n".join(exist),
                 icon="warning", default="no"):
@@ -517,7 +557,7 @@ class App(tk.Tk):
 
         self.run_jobs = jobs
         for i in range(len(jobs)):
-            self.set_row(i, status="ждёт", thick="")
+            self.set_row(i, status="ждёт")
         self.set_busy(True)
         # прогресс: у каждой платы два шага — Altium и сборка
         self.bar.configure(mode="determinate", maximum=2 * len(jobs), value=0)

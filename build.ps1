@@ -4,7 +4,7 @@
 # Совместимо с Windows PowerShell 5.1.
 
 param(
-    [string]$Version = "v1",
+    [string]$Version = "v1.3",
     [switch]$SkipInstall
 )
 $ErrorActionPreference = "Stop"
@@ -35,6 +35,8 @@ $pyi = Join-Path $venv "Scripts\pyinstaller.exe"
 & $pyi --noconfirm --clean --onedir --windowed --name pcb_step_plus `
     --distpath (Join-Path $b "dist") --workpath (Join-Path $b "work") --specpath $b `
     --paths $src `
+    --icon (Join-Path $src "assets\icon.ico") `
+    --add-data ((Join-Path $src "assets\icon.ico") + ";assets") `
     --exclude-module vtkmodules --exclude-module matplotlib --exclude-module PIL `
     --exclude-module pytest --exclude-module IPython `
     (Join-Path $src "app.py")
@@ -55,6 +57,7 @@ New-Item -ItemType Directory -Force (Join-Path $stage "source") | Out-Null
 Copy-Item $dist (Join-Path $stage "pcb_step_plus") -Recurse
 $srcFiles = @("*.py", "settings.json", "Инструкция.txt", "README.md", "CLAUDE.md", "requirements.txt", "build.ps1")
 foreach ($m in $srcFiles) { Copy-Item (Join-Path $src $m) (Join-Path $stage "source") }
+Copy-Item (Join-Path $src "assets") (Join-Path $stage "source\assets") -Recurse
 Copy-Item (Join-Path $src "README.md") (Join-Path $stage "Для разработчика - README.md")
 
 $rel = Join-Path $src "release"

@@ -310,6 +310,73 @@ def project_pcblibs(project):
     return out
 
 
+# Коды слоёв в записях стека .PcbDoc (V9_STACK_LAYERn_LAYERID) — те же, что в OutJob
+_STACK_TOP, _STACK_BOT = LAYER_CODES["top_layer"], LAYER_CODES["bottom_layer"]
+
+
+def _len_mm(s):
+    """'9.8425mil' / '0.25mm' -> мм. Другие единицы — None."""
+    s = s.strip().lower()
+    try:
+        if s.endswith("mil"):
+            return float(s[:-3]) * 0.0254
+        if s.endswith("mm"):
+            return float(s[:-2])
+    except ValueError:
+        pass
+    return None
+
+
+def pcb_stack(pcb_path):
+    """Стек слоёв платы прямо из файла .PcbDoc, без Altium (доли секунды).
+
+    .PcbDoc — OLE-контейнер; настройки платы лежат в потоке Board6/Data текстом
+    '|КЛЮЧ=ЗНАЧЕНИЕ|...'. Слои стека: V9_STACK_LAYERn_NAME / LAYERID / COPTHICK (медь) /
+    DIELHEIGHT (диэлектрик и маска, у маски DIELTYPE=3).
+    Возвращает {"core_mm": медь + диэлектрик от Top Layer до Bottom Layer,
+                "mask_mm": маска сверху + снизу, "total_mm": core + mask (толщина платы в STEP),
+                "copper_layers": число слоёв меди}
+    или {"error": причина}, если толщину надёжно не определить (тогда её покажет выгрузка).
+    """
+    import re
+    import olefile                      # чтение OLE (формат .PcbDoc), чистый Python
+    try:
+        with olefile.OleFileIO(pcb_path) as ole:
+            data = ole.openstream("Board6/Data").read().decode("mbcs", errors="replace")
+    except Exception as e:
+        return {"error": "не удалось прочитать файл платы (%s)" % e}
+
+    if len(set(re.findall(r"\|V9_SUBSTACK(\d+)_ID=", data))) > 1:
+        return {"error": "в плате несколько стеков слоёв (rigid-flex)"}
+    layers = {}
+    for n, key, val in re.findall(r"\|V9_STACK_LAYER(\d+)_([A-Z]+)=([^|]*)", data):
+        layers.setdefault(int(n), {})[key] = val
+    order = sorted(layers)
+    ids = [int(layers[i].get("LAYERID", "0") or 0) for i in order]
+    if _STACK_TOP not in ids or _STACK_BOT not in ids:
+        return {"error": "в файле платы не найден стек слоёв"}
+    i_top, i_bot = ids.index(_STACK_TOP), ids.index(_STACK_BOT)
+
+    core = 0.0
+    copper = 0
+    for i in order[i_top:i_bot + 1]:
+        rec = layers[i]
+        if "COPTHICK" in rec:
+            t = _len_mm(rec["COPTHICK"])
+            copper += 1
+        elif "DIELHEIGHT" in rec:
+            t = _len_mm(rec["DIELHEIGHT"])
+        else:
+            continue
+        if t is None:
+            return {"error": "непонятные единицы толщины слоя %s" % rec.get("NAME", "?")}
+        core += t
+    mask = sum(_len_mm(layers[i].get("DIELHEIGHT", "0mm")) or 0.0
+               for i in order if layers[i].get("DIELTYPE") == "3")
+    # Altium строит тело платы в STEP вместе с маской: BrakeLight_2026 — 1.20 + 0.50 = 1.70 мм в STEP
+    return {"core_mm": core, "mask_mm": mask, "total_mm": core + mask, "copper_layers": copper}
+
+
 # ---------------------------------------------------------------------------
 # Окна Altium во время выгрузки (Windows API через ctypes)
 # ---------------------------------------------------------------------------
@@ -386,6 +453,8 @@ def handle_dialogs(seen, log):
 
 def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=print, libs=()):
     """Выгрузить STEP и Gerber. Возвращает (путь_к_step, папка_gerber)."""
+    # путь с прямыми слешами (D:/...) Altium не сопоставляет с платой в OutJob -> 0 файлов
+    project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
     out_dir = os.path.join(work_dir, "out")
     os.makedirs(out_dir, exist_ok=True)
     log_path = os.path.join(work_dir, "altium_log.txt")
