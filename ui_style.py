@@ -1,0 +1,280 @@
+# -*- coding: utf-8 -*-
+"""
+Внешний вид окна в стиле BRT: цвета из шаблона презентаций команды, шапка с белым логотипом,
+карточки и панель предпросмотра стека слоёв.
+
+Цвета взяты из шаблона «Шаблон презентаций BRT.potx» (полосы и фоны слайдов):
+тёмно-синий #17619E, голубой #4091D0, оранжевый #F8A837. Шрифт шаблона ALS Sector —
+коммерческий и на компьютерах команды не установлен, поэтому в окне Segoe UI (есть в любой Windows).
+"""
+
+import tkinter as tk
+from tkinter import ttk
+
+BRT = {
+    "blue_dark": "#17619E",
+    "blue": "#4091D0",
+    "orange": "#F8A837",
+    "orange_dark": "#E8962A",
+    "bg": "#F2F5F9",          # фон окна
+    "card": "#FFFFFF",        # фон карточек
+    "line": "#D6E0EA",        # рамки
+    "text": "#1E2A38",
+    "muted": "#6B7A8C",
+    "red": "#D32F2F",
+    "green": "#1A7F37",
+    "select": "#DCEBF8",      # выделенная строка таблицы
+}
+FONT = "Segoe UI"
+
+# цвета слоёв на картинке стека (условные, «как на плате»)
+LAYER_COLORS = {"mask": "#2F8F4E", "copper": "#C8873A", "dielectric": "#DCCB8E"}
+
+
+IMAGES = {}                    # загруженные картинки (ссылки держим, иначе Tk их выгрузит)
+
+
+def image(name):
+    """Картинка из assets, загруженная в apply_style (например, image("help"))."""
+    return IMAGES.get(name)
+
+
+def apply_style(root, asset):
+    """Тема ttk «clam», перекрашенная в цвета BRT. Вызывать до создания виджетов.
+    asset(имя_файла) -> путь к файлу в папке assets."""
+    c = BRT
+    for name in ("help", "header_stripes", "check_off", "check_hover", "check_on", "check_on_hover",
+                 "check_disabled", "check_disabled_on"):
+        try:
+            IMAGES[name] = tk.PhotoImage(master=root, file=asset(name + ".png"))
+        except tk.TclError:
+            pass                                 # нет картинки — останется стандартный вид
+    root.configure(bg=c["bg"])
+    # обычные (не ttk) виджеты: фон окна по умолчанию, списки выпадающих меню
+    root.option_add("*Background", c["bg"])
+    root.option_add("*Foreground", c["text"])
+    root.option_add("*Font", (FONT, 10))
+    root.option_add("*TCombobox*Listbox.background", c["card"])
+    root.option_add("*TCombobox*Listbox.selectBackground", c["blue"])
+    root.option_add("*TCombobox*Listbox.font", (FONT, 10))
+
+    s = ttk.Style(root)
+    s.theme_use("clam")
+    s.configure(".", background=c["bg"], foreground=c["text"], font=(FONT, 10),
+                bordercolor=c["line"], focuscolor=c["blue"], troughcolor=c["bg"])
+    s.configure("TFrame", background=c["bg"])
+    s.configure("Card.TFrame", background=c["card"])
+    s.configure("TLabel", background=c["bg"])
+    s.configure("Card.TLabel", background=c["card"])
+    s.configure("Muted.TLabel", background=c["card"], foreground=c["muted"], font=(FONT, 9))
+    s.configure("CardTitle.TLabel", background=c["card"], foreground=c["blue_dark"], font=(FONT, 11, "bold"))
+
+    # кнопки: обычная — белая с синим текстом, главная — оранжевая, «Добавить» — синяя
+    s.configure("TButton", background=c["card"], foreground=c["blue_dark"], bordercolor="#B9C8D8",
+                lightcolor=c["card"], darkcolor=c["card"], padding=(12, 5), relief="solid", borderwidth=1)
+    s.map("TButton", background=[("disabled", c["bg"]), ("pressed", c["select"]), ("active", "#EAF2FA")],
+          foreground=[("disabled", c["muted"])], bordercolor=[("active", c["blue"])])
+    s.configure("Blue.TButton", background=c["blue_dark"], foreground="white", bordercolor=c["blue_dark"],
+                lightcolor=c["blue_dark"], darkcolor=c["blue_dark"], font=(FONT, 10, "bold"))
+    s.map("Blue.TButton", background=[("disabled", "#9DB8D2"), ("pressed", "#124E80"), ("active", c["blue"])],
+          foreground=[("disabled", "white")], bordercolor=[("active", c["blue"])])
+    s.configure("Accent.TButton", background=c["orange"], foreground="white", bordercolor=c["orange"],
+                lightcolor=c["orange"], darkcolor=c["orange"], font=(FONT, 12, "bold"), padding=(20, 10))
+    s.map("Accent.TButton",
+          background=[("disabled", "#F5D9AE"), ("pressed", "#D9861C"), ("active", c["orange_dark"])],
+          foreground=[("disabled", "white")], bordercolor=[("active", c["orange_dark"])])
+
+    # таблица плат: синяя шапка, мягкое выделение
+    s.configure("Treeview", background=c["card"], fieldbackground=c["card"], foreground=c["text"],
+                rowheight=26, bordercolor=c["line"], lightcolor=c["card"], darkcolor=c["card"])
+    # цвет текста выделенной строки не задаём: тогда остаётся цвет строки (красный/зелёный)
+    s.map("Treeview", background=[("selected", c["select"])], foreground=[])
+    s.configure("Treeview.Heading", background=c["blue_dark"], foreground="white", relief="flat",
+                font=(FONT, 9, "bold"), bordercolor=c["blue_dark"], lightcolor=c["blue_dark"],
+                darkcolor=c["blue_dark"], padding=(6, 4))
+    s.map("Treeview.Heading", background=[("active", c["blue"])])
+
+    # поля ввода и выпадающий список
+    s.configure("TEntry", fieldbackground=c["card"], bordercolor=c["line"], lightcolor=c["card"],
+                darkcolor=c["card"], padding=(6, 4))
+    s.map("TEntry", bordercolor=[("focus", c["blue"])], lightcolor=[("focus", c["blue"])])
+    s.configure("TCombobox", fieldbackground=c["card"], background=c["card"], arrowcolor=c["blue_dark"],
+                bordercolor=c["line"], lightcolor=c["card"], darkcolor=c["card"], padding=(6, 3))
+    s.map("TCombobox", fieldbackground=[("readonly", c["card"])], selectbackground=[("readonly", c["card"])],
+          selectforeground=[("readonly", c["text"])], bordercolor=[("focus", c["blue"])])
+
+    # галочки: сглаженные картинки (зелёная галочка в скруглённом квадрате) вместо квадрата clam
+    if "check_on" in IMAGES:
+        im = IMAGES
+        s.element_create("Brt.Checkbutton.indicator", "image", im["check_off"],
+                         ("disabled", "selected", im["check_disabled_on"]), ("disabled", im["check_disabled"]),
+                         ("active", "selected", im["check_on_hover"]), ("selected", im["check_on"]),
+                         ("active", im["check_hover"]), sticky="w", width=26)   # 18 px галочка + 8 px отступ
+        layout = [("Checkbutton.padding", {"sticky": "nswe", "children": [
+            ("Brt.Checkbutton.indicator", {"side": "left", "sticky": ""}),
+            ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})]
+        s.layout("TCheckbutton", layout)
+        s.layout("Card.TCheckbutton", layout)
+    s.configure("TCheckbutton", padding=(0, 2))
+    s.map("TCheckbutton", background=[("active", c["bg"])], foreground=[("disabled", c["muted"])])
+    s.configure("Card.TCheckbutton", background=c["card"], padding=(0, 2))
+    s.map("Card.TCheckbutton", background=[("active", c["card"])], foreground=[("disabled", c["muted"])])
+
+    s.configure("Horizontal.TProgressbar", troughcolor="#E3EAF2", background=c["orange"],
+                bordercolor="#E3EAF2", lightcolor=c["orange"], darkcolor=c["orange"], thickness=8)
+    # тонкая полоса прокрутки без стрелок
+    s.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+        ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    s.configure("Vertical.TScrollbar", background="#C9D6E3", troughcolor=c["card"], bordercolor=c["card"],
+                lightcolor="#C9D6E3", darkcolor="#C9D6E3", gripcount=0, arrowsize=10, width=10)
+    s.map("Vertical.TScrollbar", background=[("active", c["blue"]), ("pressed", c["blue_dark"])],
+          lightcolor=[("active", c["blue"])], darkcolor=[("active", c["blue"])])
+
+
+def card(parent, title=None, help_text=None, help_factory=None):
+    """Белая карточка с тонкой рамкой. Возвращает (рамка, область_содержимого).
+    У области содержимого можно использовать и grid, и pack; заголовок — в области.head."""
+    # highlightcolor тоже серый: иначе при фокусе внутри карточки Tk рисует рамку чёрной
+    outer = tk.Frame(parent, bg=BRT["card"], highlightthickness=1, highlightbackground=BRT["line"],
+                     highlightcolor=BRT["line"])
+    inner = ttk.Frame(outer, style="Card.TFrame", padding=(14, 10, 14, 12))
+    inner.pack(fill="both", expand=True)
+    head = ttk.Frame(inner, style="Card.TFrame")
+    if title:
+        head.pack(fill="x", pady=(0, 8))
+        ttk.Label(head, text=title, style="CardTitle.TLabel").pack(side="left")
+        if help_text and help_factory:
+            help_factory(head, help_text, bg=BRT["card"]).pack(side="left", padx=(6, 0))
+    content = ttk.Frame(inner, style="Card.TFrame")
+    content.pack(fill="both", expand=True)
+    content.head = head            # сюда можно добавить кнопки справа от заголовка
+    return outer, content
+
+
+class Header(tk.Canvas):
+    """Шапка: белый логотип BRT, название программы и полосы из шаблона презентаций."""
+
+    def __init__(self, parent, logo_path, title, subtitle, height=92):
+        super().__init__(parent, height=height, bg=BRT["blue_dark"], highlightthickness=0, bd=0)
+        self.h = height
+        try:
+            self.logo = tk.PhotoImage(file=logo_path)
+        except tk.TclError:
+            self.logo = None                       # без картинки шапка всё равно рисуется
+        x = 26
+        if self.logo:
+            self.create_image(x, height // 2, image=self.logo, anchor="w")
+            x += self.logo.width() + 22
+            self.create_line(x - 11, 22, x - 11, height - 22, fill=BRT["blue"], width=2)
+        self.create_text(x, height // 2 - 11, text=title, anchor="w", fill="white", font=(FONT, 21, "bold"))
+        self.create_text(x + 2, height // 2 + 20, text=subtitle, anchor="w", fill="#CFE3F5", font=(FONT, 10))
+        self.bind("<Configure>", self._stripes)
+
+    def _stripes(self, _e=None):
+        """Три наклонные полосы у правого края — как на слайдах BRT (сглаженная картинка из assets)."""
+        self.delete("stripe")
+        w, h = self.winfo_width(), self.h
+        if image("header_stripes"):
+            self.create_image(w, 0, image=image("header_stripes"), anchor="ne", tags="stripe")
+            return
+        x = w - 40                               # запасной вариант без картинки: полосы без сглаживания
+        for color in (BRT["blue"], "#8CC0EA", BRT["orange"]):
+            pts = (x, 0, x + 16, 0, x + 16 - 34, h, x - 34, h)
+            self.create_polygon(pts, fill=color, outline="", tags="stripe")
+            x -= 25
+
+
+class StackView(tk.Canvas):
+    """Предпросмотр стека слоёв выбранной платы: слои сверху вниз с подписями толщин.
+
+    Тонкие слои (медь, маска) в реальном масштабе были бы не видны, поэтому высота слоя =
+    минимум + доля от реальной толщины. Подпись «не в масштабе» внизу об этом говорит."""
+
+    MIN_H = {"mask": 12, "copper": 12, "dielectric": 22}
+
+    def __init__(self, parent, thickness_bad, **kw):
+        super().__init__(parent, bg=BRT["card"], highlightthickness=0, bd=0, **kw)
+        self.thickness_bad = thickness_bad       # функция мм -> True, если вне допуска
+        self.board, self.info = None, None
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    def show(self, board, info):
+        """board — имя платы; info — результат altium_export.pcb_stack или None."""
+        self.board, self.info = board, info
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 50 or h < 50:
+            return
+        muted = BRT["muted"]
+        if not self.board:
+            self.create_text(w / 2, h / 2, text="Выберите плату в списке,\nчтобы увидеть стек слоёв",
+                             fill=muted, font=(FONT, 10), justify="center")
+            return
+        info = self.info or {}
+        self.create_text(0, 2, text=self.board, anchor="nw", fill=BRT["text"], font=(FONT, 11, "bold"))
+        if "error" in info or "layers" not in info:
+            self.create_text(0, 30, anchor="nw", width=w, fill=muted, font=(FONT, 9),
+                             text="Стек слоёв не прочитан: %s.\nТолщину покажет выгрузка."
+                                  % info.get("error", "нет данных"))
+            return
+
+        total = info["total_mm"]
+        bad = self.thickness_bad(total)
+        self.create_text(0, 26, anchor="nw", text="%.2f мм" % total, font=(FONT, 18, "bold"),
+                         fill=BRT["red"] if bad else BRT["green"])
+        self.create_text(0, 60, anchor="nw", fill=muted, font=(FONT, 9),
+                         text="слоёв меди: %d · без маски %.2f мм" % (info["copper_layers"], info["core_mm"]))
+        if bad:
+            self.create_text(w, 34, anchor="ne", fill=BRT["red"], font=(FONT, 9, "bold"),
+                             text="вне допуска —\nпроверьте стек в Altium", justify="right")
+
+        layers = info["layers"]
+        top, bottom = 86, h - 22
+        avail = bottom - top
+        mins = [self.MIN_H[l["kind"]] for l in layers]
+        if avail < sum(mins):                    # окно слишком низкое — сжимаем всё поровну
+            mins = [m * avail / sum(mins) for m in mins]
+        k = (avail - sum(mins)) / (sum(l["mm"] for l in layers) or 1)
+        heights = [m + l["mm"] * k for m, l in zip(mins, layers)]
+
+        x_dim, x0, x1 = 14, 34, 34 + min(90, w * 0.25)
+        y = top
+        centers = []
+        for l, hh in zip(layers, heights):
+            self.create_rectangle(x0, y, x1, y + hh, fill=LAYER_COLORS[l["kind"]], outline="white")
+            centers.append(y + hh / 2)
+            y += hh
+
+        # размерная линия общей толщины слева (только прямые линии — Tk не сглаживает наклонные)
+        self.create_line(x_dim, top, x_dim, bottom, fill=BRT["blue_dark"])
+        for yy in (top, bottom):
+            self.create_line(x_dim - 5, yy, x0 - 2, yy, fill=BRT["blue_dark"])
+        self.create_text(x_dim - 7, (top + bottom) / 2, text="%.2f" % total, angle=90,
+                         fill=BRT["blue_dark"], font=(FONT, 8, "bold"))
+
+        # подписи справа: раздвигаем, чтобы не налезали, и тянем выноски к слоям
+        gap = 16
+        ys = []
+        for cy in centers:
+            ys.append(max(cy, ys[-1] + gap) if ys else cy)
+        over = ys[-1] - (bottom - 6) if ys else 0
+        if over > 0:                             # уехали вниз — сдвигаем вверх, сохраняя шаг
+            ys = [yy - over for yy in ys]
+            for i in range(len(ys) - 2, -1, -1):
+                ys[i] = min(ys[i], ys[i + 1] - gap)
+        x_lbl = x1 + 26
+        for l, cy, ly in zip(layers, centers, ys):
+            # выноска ступенькой: горизонталь — вертикаль — горизонталь, без наклонных отрезков
+            xm = x1 + 13
+            self.create_line(x1 + 2, cy, xm, cy, xm, ly, x_lbl - 4, ly, fill="#AAB7C4")
+            t = "%.3f мм" % l["mm"]
+            if l["material"] and l["kind"] != "copper":
+                t += " · " + l["material"]
+            self.create_text(x_lbl, ly, anchor="w", font=(FONT, 9), fill=BRT["text"],
+                             text="%s  " % l["name"])
+            self.create_text(w, ly, anchor="e", font=(FONT, 9), fill=muted, text=t)
+        self.create_text(0, h - 4, anchor="sw", fill=muted, font=(FONT, 8),
+                         text="схема не в масштабе: тонкие слои увеличены")
