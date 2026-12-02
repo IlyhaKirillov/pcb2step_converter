@@ -44,7 +44,7 @@ DEFAULTS = {
     "nx_dir": "",                   # папка NX для PRT; пусто = найти автоматически
     "board_color": None,            # [r, g, b] 0..1 или None = как в Altium
     "thickness_check_mm": [1.5, 2.0],  # вне диапазона окно итога предупреждает красным
-    "altium_exe": "",               # пусто = найти автоматически
+    "altium_exe": "",               # пусто = найти автоматически; выбор в окне важнее
     "altium_timeout_s": 900,
     "update_models": True,          # обновить 3D-модели из библиотек перед выгрузкой STEP
     "models_library": "",           # библиотека .PcbLib с приоритетом (например, BRT_Components)
@@ -247,6 +247,9 @@ def _altium_exe(opt):
     x2 = opt.get("altium_exe") or altium_export.find_altium()
     if not x2:
         raise RuntimeError("Не найден Altium Designer (X2.EXE). Укажите путь в настройках.")
+    if not os.path.isfile(x2):
+        raise RuntimeError("Не найден файл Altium Designer:\n%s\n\nВыберите другую версию Altium "
+                           "или укажите путь к X2.EXE вручную." % x2)
     if altium_export.altium_running():
         raise RuntimeError("Altium Designer уже запущен. Сохраните работу и закройте его: "
                            "программа сама откроет и закроет Altium.")

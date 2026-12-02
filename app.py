@@ -25,11 +25,12 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 AS_ALTIUM = "Как в Altium"
 CUSTOM = "Свой цвет"
+ALTIUM_CUSTOM = "Свой путь к X2.EXE"
 BOARD_COLORS = {
     AS_ALTIUM: None,
     "Зелёный": [0.10, 0.45, 0.20],
@@ -51,6 +52,13 @@ HELP = {
               "остальные всё равно выгрузятся.\n\n"
               "Программа сама откроет Altium, выгрузит данные и закроет его. Перед запуском "
               "сохраните работу и закройте Altium. Ваши проекты и платы не изменяются.",
+    "altium": "Какой Altium Designer запускать для выгрузки.\n\n"
+              "Выберите версию: путь к ней программа берёт из записей установщика Altium, даже если "
+              "Altium стоит не в стандартной папке. Если версия не найдена, подставляется стандартный путь "
+              "C:\\Program Files\\Altium\\ADxx\\X2.EXE.\n\n"
+              "Если Altium стоит в другом месте, нажмите «Обзор…» и выберите файл X2.EXE в его папке.\n\n"
+              "Справа от списка — версия выбранного Altium, при наведении на неё — полный путь. Программа проверена на AD 25; "
+              "с AD 23 и AD 24 может не сработать — тогда пришлите журнал.",
     "out": "Куда сохранить результат. Если поле пустое — каждая плата в папку своего проекта.\n\n"
            "К имени файла дописывается формат: ПЛАТА_214.step, ПЛАТА_242.step, ПЛАТА.prt.\n"
            "Если такой файл уже есть, программа спросит, заменить ли его.",
@@ -240,7 +248,7 @@ class App(tk.Tk):
         tf.columnconfigure(0, weight=1)
         tf.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(tf, columns=("board", "status", "thick", "project"), show="headings",
-                                 height=6, selectmode="extended")
+                                 height=5, selectmode="extended")   # 5 строк: место под строку Altium
         for col, title, w, st in (("board", "Плата", 150, False), ("status", "Состояние", 120, False),
                                   ("thick", "Толщина", 80, False), ("project", "Проект", 260, True)):
             self.tree.heading(col, text=title, anchor="w")
@@ -265,25 +273,43 @@ class App(tk.Tk):
         c_set.grid(row=1, column=0, sticky="nsew", padx=(0, 12), pady=(12, 0))
         frm.columnconfigure(1, weight=1)
 
-        label_with_help(frm, 0, "Папка для выгрузки:", HELP["out"], pad)
-        self.v_out = tk.StringVar(value=last.get("out", ""))
-        ttk.Entry(frm, textvariable=self.v_out).grid(row=0, column=1, sticky="ew", **pad)
-        ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=0, column=2, **pad)
-        ttk.Label(frm, text="Пусто — каждая плата сохранится в папку своего проекта",
-                  style="Muted.TLabel").grid(row=1, column=1, columnspan=2, sticky="w", padx=6)
+        # версия Altium Designer: AD25/24/23 (путь из реестра или стандартный) или свой X2.EXE
+        label_with_help(frm, 0, "Altium Designer:", HELP["altium"], pad)
+        self.init_altium(last)
+        arow = ttk.Frame(frm, style="Card.TFrame")
+        arow.grid(row=0, column=1, sticky="w", **pad)
+        self.cb_altium = ttk.Combobox(arow, textvariable=self.v_altium, state="readonly", width=22,
+                                      values=list(self.altium_labels) + [ALTIUM_CUSTOM])
+        self.cb_altium.pack(side="left")
+        self.cb_altium.bind("<<ComboboxSelected>>", self.on_altium)
+        ttk.Button(frm, text="Обзор…", command=self.pick_altium).grid(row=0, column=2, **pad)
+        # версия — в той же строке (на экране 1920x1080 при 125 % лишняя строка съедает журнал),
+        # полный путь — в подсказке при наведении и в журнале
+        self.lbl_altium = tk.Label(arow, bg=BRT["card"], anchor="w", font=(ui_style.FONT, 9),
+                                   cursor="question_arrow")
+        self.lbl_altium.pack(side="left", padx=(10, 0))
+        Tooltip(self.lbl_altium, "")
+        self.update_altium_info()
 
-        # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
-        label_with_help(frm, 2, "Библиотека 3D-моделей:", HELP["lib"], pad)
-        self.v_lib = tk.StringVar(value=last.get("models_library", self.opt.get("models_library", "")))
-        ttk.Entry(frm, textvariable=self.v_lib).grid(row=2, column=1, sticky="ew", **pad)
-        ttk.Button(frm, text="Обзор…", command=self.pick_lib).grid(row=2, column=2, **pad)
-        ttk.Label(frm, text="Файл BRT_Components.PcbLib — из него берутся 3D-модели компонентов",
+        label_with_help(frm, 2, "Папка для выгрузки:", HELP["out"], pad)
+        self.v_out = tk.StringVar(value=last.get("out", ""))
+        ttk.Entry(frm, textvariable=self.v_out).grid(row=2, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
+        ttk.Label(frm, text="Пусто — каждая плата сохранится в папку своего проекта",
                   style="Muted.TLabel").grid(row=3, column=1, columnspan=2, sticky="w", padx=6)
 
+        # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
+        label_with_help(frm, 4, "Библиотека 3D-моделей:", HELP["lib"], pad)
+        self.v_lib = tk.StringVar(value=last.get("models_library", self.opt.get("models_library", "")))
+        ttk.Entry(frm, textvariable=self.v_lib).grid(row=4, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_lib).grid(row=4, column=2, **pad)
+        ttk.Label(frm, text="Файл BRT_Components.PcbLib — из него берутся 3D-модели компонентов",
+                  style="Muted.TLabel").grid(row=5, column=1, columnspan=2, sticky="w", padx=6)
+
         # цвет платы: список типовых цветов маски + своя палитра
-        label_with_help(frm, 4, "Цвет платы:", HELP["color"], pad)
+        label_with_help(frm, 6, "Цвет платы:", HELP["color"], pad)
         crow = ttk.Frame(frm, style="Card.TFrame")
-        crow.grid(row=4, column=1, columnspan=2, sticky="w", **pad)
+        crow.grid(row=6, column=1, columnspan=2, sticky="w", **pad)
         self.board_rgb = last.get("board_color_rgb", self.opt.get("board_color"))
         self.v_color = tk.StringVar(value=last.get("board_color_name",
                                                    AS_ALTIUM if self.board_rgb is None else CUSTOM))
@@ -301,9 +327,9 @@ class App(tk.Tk):
         self.update_swatch()
 
         # форматы: имя файла получает подпись формата (_214.step, _242.step, .prt)
-        label_with_help(frm, 5, "Форматы:", HELP["formats"], pad)
+        label_with_help(frm, 7, "Форматы:", HELP["formats"], pad)
         frow = ttk.Frame(frm, style="Card.TFrame")
-        frow.grid(row=5, column=1, columnspan=2, sticky="w", **pad)
+        frow.grid(row=7, column=1, columnspan=2, sticky="w", **pad)
         fmts = last.get("formats", self.opt.get("formats", ["214"]))
         self.nx_dir = self.opt.get("nx_dir") or nx_export.find_nx()
         self.v_fmt = {}
@@ -319,11 +345,11 @@ class App(tk.Tk):
         self.lbl_prt = tk.Label(frm, fg="#b35c00", bg=BRT["card"], justify="left", anchor="w",
                                 font=(ui_style.FONT, 9),
                                 text="NX PRT: нужен сервер лицензий NX — подключитесь только через BRT VPN.")
-        self.lbl_prt.grid(row=6, column=1, columnspan=2, sticky="w", padx=6)
+        self.lbl_prt.grid(row=8, column=1, columnspan=2, sticky="w", padx=6)
         self.update_prt_hint()
 
         opts = ttk.Frame(frm, style="Card.TFrame")
-        opts.grid(row=7, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        opts.grid(row=9, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
         self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
         ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models,
                         style="Card.TCheckbutton").pack(side="left")
@@ -359,9 +385,92 @@ class App(tk.Tk):
         if self.jobs:
             self.tree.selection_set(self.tree.get_children()[0])
 
-        x2 = self.opt.get("altium_exe") or altium_export.find_altium()
-        self.log("Altium: " + (x2 or "НЕ НАЙДЕН — укажите altium_exe в settings.json"))
+        x2 = self.altium_path()
+        self.log("Altium: " + x2 + ("" if os.path.isfile(x2) else
+                                    " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
         self.after(200, self.poll)
+
+    # ---------- версия Altium Designer ----------
+    def init_altium(self, last):
+        """Пункты списка версий и начальный выбор.
+        Приоритет: выбор в окне (last.json) > altium_exe из settings.json > самая новая установленная."""
+        installs = altium_export.altium_installs()
+        majors = list(altium_export.ALTIUM_MAJORS)
+        # установленные версии вне AD23–AD25 тоже показываем (например, более новая)
+        majors += sorted({d["major"] for d in installs} - set(majors), key=int, reverse=True)
+        majors.sort(key=int, reverse=True)
+        self.altium_labels = {"Altium Designer " + m: m for m in majors}
+        self.altium_custom = last.get("altium_custom") or ""
+        choice = last.get("altium_choice")
+        if not choice and self.opt.get("altium_exe"):
+            choice, self.altium_custom = "custom", self.opt["altium_exe"]
+        if choice != "custom" and choice not in majors:
+            # по умолчанию — самая новая установленная, если ничего нет — AD25
+            choice = installs[0]["major"] if installs and installs[0]["major"] in majors else "25"
+        if choice == "custom" and not self.altium_custom:
+            choice = "25"
+        self.altium_choice = choice
+        self.v_altium = tk.StringVar(value=self.altium_label())
+
+    def altium_label(self):
+        if self.altium_choice == "custom":
+            return ALTIUM_CUSTOM
+        return next(k for k, m in self.altium_labels.items() if m == self.altium_choice)
+
+    def altium_path(self):
+        """X2.EXE, который будет запущен."""
+        if self.altium_choice == "custom":
+            return self.altium_custom
+        return altium_export.altium_for(self.altium_choice)
+
+    def on_altium(self, _event=None):
+        name = self.v_altium.get()
+        if name == ALTIUM_CUSTOM:
+            if self.altium_custom:
+                self.altium_choice = "custom"
+            else:
+                self.pick_altium()
+                return
+        else:
+            self.altium_choice = self.altium_labels[name]
+        self.update_altium_info(log=True)
+
+    def pick_altium(self):
+        cur = self.altium_path()
+        p = filedialog.askopenfilename(title="Altium Designer: файл X2.EXE в папке установки",
+                                       filetypes=[("Altium Designer", "X2.EXE"), ("Программы", "*.exe")],
+                                       initialdir=os.path.dirname(cur) if os.path.isdir(os.path.dirname(cur))
+                                       else None)
+        if p:
+            p = os.path.normpath(p)
+            if os.path.basename(p).upper() != "X2.EXE":
+                messagebox.showerror(APP_TITLE, "Нужен файл X2.EXE из папки установки Altium Designer "
+                                     "(например, C:\\Program Files\\Altium\\AD25\\X2.EXE).\n\nВыбран:\n" + p)
+            else:
+                self.altium_custom = p
+                self.altium_choice = "custom"
+        self.v_altium.set(self.altium_label())       # отмена — вернуть прежний пункт
+        self.update_altium_info(log=bool(p))
+
+    def update_altium_info(self, log=False):
+        """Подпись справа от списка: версия из exe; красная, если файла нет; оранжевая, если версия
+        с программой не проверялась. Полный путь — в подсказке (и в журнале при смене выбора)."""
+        path = self.altium_path()
+        if not os.path.isfile(path):
+            text, fg = "не найден — укажите X2.EXE через «Обзор…»", BRT["red"]
+            tip = "Не найден файл:\n%s\n\nAltium этой версии не установлен или стоит в другой папке." % path
+        else:
+            ver = altium_export.exe_version(path)
+            text, fg, tip = "версия " + (ver or "не определена"), BRT["muted"], path
+            if ver and ver.split(".")[0] not in altium_export.ALTIUM_TESTED:
+                text += " · не проверена"
+                fg = "#b35c00"
+                tip += ("\n\nЭта версия с программой не проверялась (проверена AD 25). "
+                        "Если выгрузка не получится, пришлите журнал.")
+        self.lbl_altium.configure(fg=fg, text=text)
+        self.lbl_altium.tooltip.text = tip
+        if log:
+            self.log("Altium: %s (%s)" % (path, text))
 
     def update_prt_hint(self):
         if self.v_fmt["prt"].get():
@@ -565,8 +674,14 @@ class App(tk.Tk):
                                    "Сохраните работу и закройте Altium: программа сама откроет его, "
                                    "выгрузит данные и закроет.")
             return
+        x2 = self.altium_path()
+        if not os.path.isfile(x2):
+            messagebox.showerror(APP_TITLE, "Не найден Altium Designer:\n%s\n\nВыберите другую версию "
+                                 "в поле «Altium Designer» или укажите файл X2.EXE через «Обзор…»." % x2)
+            return
         out_user = self.v_out.get().strip()
         opt = dict(self.opt)
+        opt["altium_exe"] = x2
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
         if not opt["formats"]:
             messagebox.showerror(APP_TITLE, "Выберите хотя бы один формат")
@@ -626,7 +741,8 @@ class App(tk.Tk):
         save_last({"jobs": [list(j) for j in jobs], "out": out_user, "open_folder": self.v_open.get(),
                    "board_color_name": self.v_color.get(), "board_color_rgb": self.board_rgb,
                    "models_library": opt["models_library"], "update_models": opt["update_models"],
-                   "formats": [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]})
+                   "formats": [k for k in ("214", "242", "prt") if self.v_fmt[k].get()],
+                   "altium_choice": self.altium_choice, "altium_custom": self.altium_custom})
 
         self.run_jobs = jobs
         for i in range(len(jobs)):
