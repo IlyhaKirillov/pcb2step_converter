@@ -233,9 +233,20 @@ def make_temp_project(path, pcb_path, outjobs, libs=()):
             f.write("[Document%d]\nDocumentPath=%s\n" % (i, d))
 
 
-def find_altium():
-    """Путь к X2.EXE самой новой установленной версии Altium Designer.
-    Altium пишет установки в HKLM\\SOFTWARE\\Altium\\Builds\\<имя>: ProgramsInstallPath, Version."""
+# Версии Altium Designer в окне выбора (сверху вниз). Проверена только 25.8.1, 23 и 24 — нет.
+ALTIUM_MAJORS = ("25", "24", "23")
+ALTIUM_TESTED = ("25",)
+
+
+def default_altium_exe(major):
+    """Стандартный путь установки AD<major> — запасной вариант, если в реестре его нет."""
+    return os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Altium", "AD" + major, "X2.EXE")
+
+
+def altium_installs():
+    """Установленные Altium Designer, новые сверху: [{"major", "version", "exe"}].
+    Altium пишет установки в HKLM\\SOFTWARE\\Altium\\Builds\\<имя>: ProgramsInstallPath, Version.
+    Путь берётся из реестра: папку при установке могли переименовать или поставить на другой диск."""
     import winreg
     found = []
     try:
@@ -254,15 +265,64 @@ def find_altium():
                 k = winreg.OpenKey(root, sub)
                 path = winreg.QueryValueEx(k, "ProgramsInstallPath")[0]
                 ver = winreg.QueryValueEx(k, "Version")[0]
-                exe = os.path.join(path, "X2.EXE")
-                if os.path.exists(exe):
-                    found.append((tuple(int(x) for x in ver.split(".") if x.isdigit()), exe))
             except OSError:
-                pass
+                continue
+            exe = os.path.join(path, "X2.EXE")
+            if os.path.exists(exe):
+                found.append({"major": ver.split(".")[0], "version": ver, "exe": exe})
     if not found:
-        for exe in glob.glob(r"C:\Program Files\Altium\AD*\X2.EXE"):
-            found.append(((0,), exe))
-    return max(found)[1] if found else None
+        for exe in glob.glob(os.path.join(os.path.dirname(os.path.dirname(default_altium_exe("0"))),
+                                          "AD*", "X2.EXE")):
+            ver = exe_version(exe) or "0"
+            found.append({"major": ver.split(".")[0], "version": ver, "exe": exe})
+
+    def key(d):
+        return tuple(int(x) for x in d["version"].split(".") if x.isdigit())
+    return sorted(found, key=key, reverse=True)
+
+
+def altium_for(major):
+    """X2.EXE для AD<major>: из реестра (самая новая сборка этой версии), иначе стандартный путь."""
+    for d in altium_installs():
+        if d["major"] == major:
+            return d["exe"]
+    return default_altium_exe(major)
+
+
+def find_altium():
+    """Путь к X2.EXE самой новой установленной версии Altium Designer или None."""
+    found = altium_installs()
+    return found[0]["exe"] if found else None
+
+
+def exe_version(path):
+    """Версия файла exe из его ресурсов (как в «Свойства » Подробно»), например '25.8.1.18', или None."""
+    ver = ctypes.windll.version
+    ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    ver.GetFileVersionInfoW.restype = wintypes.BOOL
+    ver.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p),
+                                   ctypes.POINTER(wintypes.UINT)]
+    ver.VerQueryValueW.restype = wintypes.BOOL
+    try:
+        size = ver.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(path, 0, size, buf):
+            return None
+        p, n = ctypes.c_void_p(), wintypes.UINT()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(p), ctypes.byref(n)) or not p.value:
+            return None
+        # VS_FIXEDFILEINFO: подпись, версия структуры, FileVersionMS, FileVersionLS
+        ffi = ctypes.cast(p, ctypes.POINTER(wintypes.DWORD * 4)).contents
+        if ffi[0] != 0xFEEF04BD:
+            return None
+        ms, ls = ffi[2], ffi[3]
+        return "%d.%d.%d.%d" % (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+    except OSError:
+        return None
 
 
 def project_pcbs(project):
@@ -480,9 +540,15 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     proc = subprocess.Popen('"%s" %s' % (x2_exe, arg))
     t0 = time.time()
     seen = set()
+    dialogs = []            # окна Altium за время выгрузки — для текста ошибки по таймауту
+
+    def dlog(msg):
+        if "Altium показал окно" in msg:
+            dialogs.append(msg.strip())
+        log(msg)
     while time.time() - t0 < timeout:
         time.sleep(1)
-        err = handle_dialogs(seen, log)
+        err = handle_dialogs(seen, dlog)
         if err:
             raise RuntimeError("Altium показал ошибку и остановился:\n%s\n\n"
                                "Нажмите OK в окне Altium и закройте его без сохранения." % err)
@@ -494,7 +560,9 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
         if proc.poll() is not None and time.time() - t0 > 30 and not altium_running():
             break
     else:
-        raise TimeoutError("Altium не закончил выгрузку за %d с" % timeout)
+        # частая причина — окно Altium, которое ждёт ответа (например, у другой версии AD)
+        raise TimeoutError("Altium не закончил выгрузку за %d с" % timeout +
+                           ("\n\nОкна Altium за это время:\n" + "\n".join(dialogs[-5:]) if dialogs else ""))
     txt = open(log_path, encoding="mbcs", errors="replace").read() if os.path.exists(log_path) else ""
     if "ERROR" in txt or "finish" not in txt:
         raise RuntimeError("Altium сообщил об ошибке:\n" + txt)
