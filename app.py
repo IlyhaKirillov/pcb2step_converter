@@ -21,8 +21,11 @@ from tkinter import filedialog, messagebox, ttk
 import altium_export
 import nx_export
 import pcb_step_plus as core
+import ui_style
+from ui_style import BRT
 
-APP_TITLE = "PCB → STEP BRT"
+APP_TITLE = "PCB 2 STEP Converter"
+APP_VERSION = "1.4"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 AS_ALTIUM = "Как в Altium"
@@ -107,8 +110,8 @@ class Tooltip:
         self.tip.wm_overrideredirect(True)
         self.tip.attributes("-topmost", True)     # подсказка всегда поверх окон
         self.tip.wm_geometry("+%d+%d" % (x, y))
-        tk.Label(self.tip, text=self.text, justify="left", wraplength=420, bg="#ffffe6",
-                 relief="solid", borderwidth=1, padx=8, pady=6, font=("Segoe UI", 9)).pack()
+        tk.Label(self.tip, text=self.text, justify="left", wraplength=420, bg="#FFFFFF", fg=BRT["text"],
+                 relief="solid", borderwidth=1, padx=10, pady=8, font=(ui_style.FONT, 9)).pack()
 
     def _hide(self, _e=None):
         if self.job:
@@ -119,21 +122,25 @@ class Tooltip:
             self.tip = None
 
 
-def help_icon(parent, text, size=15):
-    """Маленький синий кружок «?» с подсказкой."""
-    bg = ttk.Style().lookup("TFrame", "background") or parent.winfo_toplevel().cget("bg")
-    c = tk.Canvas(parent, width=size, height=size, highlightthickness=0, bd=0, bg=bg, cursor="question_arrow")
-    c.create_oval(1, 1, size - 1, size - 1, fill="#3d7bd9", outline="#3d7bd9")
-    c.create_text(size / 2, size / 2, text="?", fill="white", font=("Segoe UI", 8, "bold"))
+def help_icon(parent, text, size=15, bg=None):
+    """Маленький голубой кружок «?» с подсказкой (сглаженная картинка из assets)."""
+    bg = bg or BRT["card"]
+    if ui_style.image("help"):
+        c = tk.Label(parent, image=ui_style.image("help"), bg=bg, bd=0, cursor="question_arrow")
+    else:
+        c = tk.Canvas(parent, width=size, height=size, highlightthickness=0, bd=0, bg=bg,
+                      cursor="question_arrow")
+        c.create_oval(1, 1, size - 1, size - 1, fill=BRT["blue"], outline=BRT["blue"])
+        c.create_text(size / 2, size / 2, text="?", fill="white", font=(ui_style.FONT, 8, "bold"))
     Tooltip(c, text)
     return c
 
 
 def label_with_help(frm, row, text, help_text, pad):
-    """Подпись пункта в первой колонке + значок «?»."""
-    f = ttk.Frame(frm)
+    """Подпись пункта в первой колонке карточки + значок «?»."""
+    f = ttk.Frame(frm, style="Card.TFrame")
     f.grid(row=row, column=0, sticky="w", **pad)
-    ttk.Label(f, text=text).pack(side="left")
+    ttk.Label(f, text=text, style="Card.TLabel").pack(side="left")
     help_icon(f, help_text).pack(side="left", padx=(4, 0))
     return f
 
@@ -195,45 +202,151 @@ class App(tk.Tk):
             self.iconbitmap(default=resource("icon.ico"))   # default= — и для всех дочерних окон
         except tk.TclError:
             pass                                             # без иконки программа тоже работает
-        self.minsize(720, 480)
+        ui_style.apply_style(self, resource)
+        self.geometry("1180x800")
+        self.minsize(1000, 680)
         self.opt = load_settings()
         last = load_last()
         self.q = queue.Queue()
         self.worker = None
+        self.jobs = []                       # [(проект, плата)] в порядке списка
+        self.pre_thick = {}                  # плата -> толщина по стеку слоёв (мм) или None
+        self.stacks = {}                     # плата -> результат altium_export.pcb_stack
 
-        pad = {"padx": 8, "pady": 4}
-        frm = ttk.Frame(self)
-        frm.pack(fill="both", expand=True, padx=8, pady=8)
-        frm.columnconfigure(1, weight=1)
+        ui_style.Header(self, resource("logo_header.png"), APP_TITLE,
+                        "Bauman Racing Team  ·  проект Altium → STEP одной деталью с шелкографией  ·  v"
+                        + APP_VERSION).pack(fill="x")
+        tk.Frame(self, height=4, bg=BRT["orange"]).pack(fill="x")      # оранжевая полоса под шапкой
 
-        # список плат: можно добавить несколько проектов, выгружаются по очереди
-        lf = label_with_help(frm, 0, "Платы:", HELP["boards"], pad)
-        lf.grid_configure(sticky="nw")
-        tf = ttk.Frame(frm)
-        tf.grid(row=0, column=1, rowspan=2, sticky="nsew", **pad)
+        body = ttk.Frame(self, padding=(16, 14, 16, 12))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=0, minsize=420)
+        body.rowconfigure(2, weight=1)
+        pad = {"padx": 6, "pady": 4}
+
+        # ---- карточка «Платы»: список, выгружаются по очереди ----
+        c_boards, ib = ui_style.card(body, "Платы", HELP["boards"], help_icon)
+        c_boards.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        self.btn_clear = ttk.Button(ib.head, text="Очистить", command=self.clear_jobs)
+        self.btn_clear.pack(side="right")
+        self.btn_del = ttk.Button(ib.head, text="Убрать", command=self.remove_selected)
+        self.btn_del.pack(side="right", padx=6)
+        self.btn_add = ttk.Button(ib.head, text="+ Добавить проекты…", style="Blue.TButton",
+                                  command=self.add_projects)
+        self.btn_add.pack(side="right")
+        tf = ttk.Frame(ib, style="Card.TFrame")
+        tf.pack(fill="both", expand=True)
         tf.columnconfigure(0, weight=1)
+        tf.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(tf, columns=("board", "status", "thick", "project"), show="headings",
-                                 height=5, selectmode="extended")
-        for col, title, w, st in (("board", "Плата", 140, False), ("status", "Состояние", 120, False),
-                                  ("thick", "Толщина", 70, False), ("project", "Проект", 300, True)):
+                                 height=6, selectmode="extended")
+        for col, title, w, st in (("board", "Плата", 150, False), ("status", "Состояние", 120, False),
+                                  ("thick", "Толщина", 80, False), ("project", "Проект", 260, True)):
             self.tree.heading(col, text=title, anchor="w")
             self.tree.column(col, width=w, stretch=st, anchor="w")
-        self.tree.tag_configure("bad", foreground="red")
-        self.tree.tag_configure("ok", foreground="#1a7f37")
+        self.tree.tag_configure("bad", foreground=BRT["red"])
+        self.tree.tag_configure("ok", foreground=BRT["green"])
+        self.tree.tag_configure("odd", background="#F5F9FD")
         self.tree.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=sb.set)
-        bf = ttk.Frame(frm)
-        bf.grid(row=0, column=2, rowspan=2, sticky="n", **pad)
-        self.btn_add = ttk.Button(bf, text="Добавить проекты…", command=self.add_projects)
-        self.btn_add.pack(fill="x")
-        self.btn_del = ttk.Button(bf, text="Убрать", command=self.remove_selected)
-        self.btn_del.pack(fill="x", pady=(4, 0))
-        self.btn_clear = ttk.Button(bf, text="Очистить", command=self.clear_jobs)
-        self.btn_clear.pack(fill="x", pady=(4, 0))
-        self.jobs = []                       # [(проект, плата)] в порядке списка
-        self.pre_thick = {}                  # плата -> толщина по стеку слоёв (мм) или None
+        self.tree.bind("<<TreeviewSelect>>", self.on_select)
+
+        # ---- карточка «Стек слоёв»: предпросмотр выбранной платы ----
+        c_stack, ist = ui_style.card(body, "Стек слоёв", HELP["thickness"], help_icon)
+        c_stack.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        self.stack_view = ui_style.StackView(ist, self.thickness_bad, width=390, height=300)
+        self.stack_view.pack(fill="both", expand=True)
+
+        # ---- карточка «Настройки» ----
+        c_set, frm = ui_style.card(body, "Настройки")
+        c_set.grid(row=1, column=0, sticky="nsew", padx=(0, 12), pady=(12, 0))
+        frm.columnconfigure(1, weight=1)
+
+        label_with_help(frm, 0, "Папка для выгрузки:", HELP["out"], pad)
+        self.v_out = tk.StringVar(value=last.get("out", ""))
+        ttk.Entry(frm, textvariable=self.v_out).grid(row=0, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=0, column=2, **pad)
+        ttk.Label(frm, text="Пусто — каждая плата сохранится в папку своего проекта",
+                  style="Muted.TLabel").grid(row=1, column=1, columnspan=2, sticky="w", padx=6)
+
+        # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
+        label_with_help(frm, 2, "Библиотека 3D-моделей:", HELP["lib"], pad)
+        self.v_lib = tk.StringVar(value=last.get("models_library", self.opt.get("models_library", "")))
+        ttk.Entry(frm, textvariable=self.v_lib).grid(row=2, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_lib).grid(row=2, column=2, **pad)
+        ttk.Label(frm, text="Файл BRT_Components.PcbLib — из него берутся 3D-модели компонентов",
+                  style="Muted.TLabel").grid(row=3, column=1, columnspan=2, sticky="w", padx=6)
+
+        # цвет платы: список типовых цветов маски + своя палитра
+        label_with_help(frm, 4, "Цвет платы:", HELP["color"], pad)
+        crow = ttk.Frame(frm, style="Card.TFrame")
+        crow.grid(row=4, column=1, columnspan=2, sticky="w", **pad)
+        self.board_rgb = last.get("board_color_rgb", self.opt.get("board_color"))
+        self.v_color = tk.StringVar(value=last.get("board_color_name",
+                                                   AS_ALTIUM if self.board_rgb is None else CUSTOM))
+        names = list(BOARD_COLORS.keys())
+        self.cb_color = ttk.Combobox(crow, textvariable=self.v_color, state="readonly", width=22,
+                                     values=names + [CUSTOM])
+        self.cb_color.pack(side="left")
+        self.cb_color.bind("<<ComboboxSelected>>", self.on_color)
+        # образец цвета: плашка в рост поля ввода, тонкая рамка как у полей
+        self.swatch = tk.Label(crow, width=9, relief="flat", bd=0, highlightthickness=1,
+                               highlightbackground="#B9C8D8", highlightcolor="#B9C8D8",
+                               font=(ui_style.FONT, 8), fg=BRT["muted"], pady=4)
+        self.swatch.pack(side="left", padx=8)
+        ttk.Button(crow, text="Другой…", command=self.pick_color).pack(side="left")
+        self.update_swatch()
+
+        # форматы: имя файла получает подпись формата (_214.step, _242.step, .prt)
+        label_with_help(frm, 5, "Форматы:", HELP["formats"], pad)
+        frow = ttk.Frame(frm, style="Card.TFrame")
+        frow.grid(row=5, column=1, columnspan=2, sticky="w", **pad)
+        fmts = last.get("formats", self.opt.get("formats", ["214"]))
+        self.nx_dir = self.opt.get("nx_dir") or nx_export.find_nx()
+        self.v_fmt = {}
+        for key, text in (("214", "STEP AP214 (рекомендуется)"), ("242", "STEP AP242"),
+                          ("prt", "NX PRT" if self.nx_dir else "NX PRT (NX не найден)")):
+            self.v_fmt[key] = tk.BooleanVar(value=key in fmts and (key != "prt" or bool(self.nx_dir)))
+            cb = ttk.Checkbutton(frow, text=text, variable=self.v_fmt[key], command=self.update_prt_hint,
+                                 style="Card.TCheckbutton")
+            if key == "prt" and not self.nx_dir:
+                cb.state(["disabled"])
+            cb.pack(side="left", padx=(0, 14))
+        # напоминание про VPN — видно, только когда отмечен PRT
+        self.lbl_prt = tk.Label(frm, fg="#b35c00", bg=BRT["card"], justify="left", anchor="w",
+                                font=(ui_style.FONT, 9),
+                                text="NX PRT: нужен сервер лицензий NX — подключитесь только через BRT VPN.")
+        self.lbl_prt.grid(row=6, column=1, columnspan=2, sticky="w", padx=6)
+        self.update_prt_hint()
+
+        opts = ttk.Frame(frm, style="Card.TFrame")
+        opts.grid(row=7, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
+        ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models,
+                        style="Card.TCheckbutton").pack(side="left")
+        help_icon(opts, HELP["models"], bg=BRT["card"]).pack(side="left", padx=(4, 18))
+        self.v_open = tk.BooleanVar(value=last.get("open_folder", True))
+        ttk.Checkbutton(opts, text="Открыть папку после выгрузки", variable=self.v_open,
+                        style="Card.TCheckbutton").pack(side="left")
+
+        # ---- кнопка, прогресс и журнал ----
+        act = ttk.Frame(body)
+        act.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(12, 0))
+        act.columnconfigure(1, weight=1)
+        act.rowconfigure(1, weight=1)
+        self.btn = ttk.Button(act, text="Выгрузить в STEP", style="Accent.TButton", command=self.start)
+        self.btn.grid(row=0, column=0, sticky="w")
+        self.bar = ttk.Progressbar(act, mode="determinate", value=0)   # в покое пустая
+        self.bar.grid(row=0, column=1, sticky="ew", padx=(16, 0))
+        self.txt = tk.Text(act, height=8, wrap="word", state="disabled", font=("Consolas", 9),
+                           bg=BRT["card"], relief="flat", highlightthickness=1,
+                           highlightbackground=BRT["line"], highlightcolor=BRT["blue"], padx=8, pady=6)
+        self.txt.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
+
+        # платы из прошлого запуска — после того как созданы все виджеты (нужна панель стека)
         for prj, pcb in last.get("jobs", []):
             if os.path.exists(prj) and os.path.exists(pcb):
                 self.add_job(prj, pcb)
@@ -243,84 +356,10 @@ class App(tk.Tk):
                 self.add_job(last["project"], last.get("pcb") or altium_export.default_pcb(last["project"]))
             except Exception:
                 pass
+        if self.jobs:
+            self.tree.selection_set(self.tree.get_children()[0])
 
-        label_with_help(frm, 2, "Папка для выгрузки:", HELP["out"], pad)
-        self.v_out = tk.StringVar(value=last.get("out", ""))
-        ttk.Entry(frm, textvariable=self.v_out).grid(row=2, column=1, sticky="ew", **pad)
-        ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
-        ttk.Label(frm, text="Если папку не указать, каждая плата сохранится в папку своего проекта",
-                  foreground="#777").grid(row=3, column=1, sticky="w", padx=8)
-
-        # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
-        label_with_help(frm, 4, "Библиотека 3D-моделей:", HELP["lib"], pad)
-        self.v_lib = tk.StringVar(value=last.get("models_library", self.opt.get("models_library", "")))
-        ttk.Entry(frm, textvariable=self.v_lib).grid(row=4, column=1, sticky="ew", **pad)
-        ttk.Button(frm, text="Обзор…", command=self.pick_lib).grid(row=4, column=2, **pad)
-        ttk.Label(frm, text="Укажите файл BRT_Components.PcbLib — из него берутся 3D-модели компонентов",
-                  foreground="#777").grid(row=5, column=1, sticky="w", padx=8)
-
-        # цвет платы: список типовых цветов маски + своя палитра
-        label_with_help(frm, 6, "Цвет платы:", HELP["color"], pad)
-        crow = ttk.Frame(frm)
-        crow.grid(row=6, column=1, columnspan=2, sticky="w", **pad)
-        self.board_rgb = last.get("board_color_rgb", self.opt.get("board_color"))
-        self.v_color = tk.StringVar(value=last.get("board_color_name",
-                                                   AS_ALTIUM if self.board_rgb is None else CUSTOM))
-        names = list(BOARD_COLORS.keys())
-        self.cb_color = ttk.Combobox(crow, textvariable=self.v_color, state="readonly", width=22,
-                                     values=names + [CUSTOM])
-        self.cb_color.pack(side="left")
-        self.cb_color.bind("<<ComboboxSelected>>", self.on_color)
-        self.swatch = tk.Label(crow, width=7, relief="solid", borderwidth=1)
-        self.swatch.pack(side="left", padx=8)
-        ttk.Button(crow, text="Другой…", command=self.pick_color).pack(side="left")
-        self.update_swatch()
-
-        # толщина — только для информации: берётся из стека слоёв Altium
-        label_with_help(frm, 7, "Толщина платы:", HELP["thickness"], pad)
-        self.v_thick = tk.StringVar(value="видна в списке плат сразу после добавления (из стека слоёв Altium)")
-        self.lbl_thick = ttk.Label(frm, textvariable=self.v_thick)
-        self.lbl_thick.grid(row=7, column=1, columnspan=2, sticky="w", **pad)
-
-        # форматы: имя файла получает подпись формата (_214.step, _242.step, .prt)
-        label_with_help(frm, 8, "Форматы:", HELP["formats"], pad)
-        frow = ttk.Frame(frm)
-        frow.grid(row=8, column=1, columnspan=2, sticky="w", **pad)
-        fmts = last.get("formats", self.opt.get("formats", ["214"]))
-        self.nx_dir = self.opt.get("nx_dir") or nx_export.find_nx()
-        self.v_fmt = {}
-        for key, text in (("214", "STEP AP214 (рекомендуется)"), ("242", "STEP AP242"),
-                          ("prt", "NX PRT" if self.nx_dir else "NX PRT (NX не найден)")):
-            self.v_fmt[key] = tk.BooleanVar(value=key in fmts and (key != "prt" or bool(self.nx_dir)))
-            cb = ttk.Checkbutton(frow, text=text, variable=self.v_fmt[key], command=self.update_prt_hint)
-            if key == "prt" and not self.nx_dir:
-                cb.state(["disabled"])
-            cb.pack(side="left", padx=(0, 14))
-        # напоминание про VPN — видно, только когда отмечен PRT
-        self.lbl_prt = tk.Label(frm, fg="#b35c00", justify="left", anchor="w",
-                                text="Для NX PRT нужен сервер лицензий NX: отключите сторонние VPN "
-                                     "и подключитесь только через BRT VPN.")
-        self.lbl_prt.grid(row=9, column=1, columnspan=2, sticky="w", padx=8)
-        self.update_prt_hint()
-
-        opts = ttk.Frame(frm)
-        opts.grid(row=10, column=0, columnspan=3, sticky="w", **pad)
-        self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
-        ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models).pack(side="left")
-        help_icon(opts, HELP["models"]).pack(side="left", padx=(4, 18))
-        self.v_open = tk.BooleanVar(value=last.get("open_folder", True))
-        ttk.Checkbutton(opts, text="Открыть папку после выгрузки", variable=self.v_open).pack(side="left")
-
-        self.btn = ttk.Button(frm, text="Выгрузить", command=self.start)
-        self.btn.grid(row=11, column=0, columnspan=3, sticky="ew", padx=8, pady=8)
-        self.bar = ttk.Progressbar(frm, mode="determinate", value=0)   # в покое пустая
-        self.bar.grid(row=12, column=0, columnspan=3, sticky="ew", padx=8)
-
-        self.txt = tk.Text(frm, height=14, wrap="word", state="disabled", font=("Consolas", 9))
-        self.txt.grid(row=13, column=0, columnspan=3, sticky="nsew", padx=8, pady=8)
-        frm.rowconfigure(13, weight=1)
-
-        x2 =self.opt.get("altium_exe") or altium_export.find_altium()
+        x2 = self.opt.get("altium_exe") or altium_export.find_altium()
         self.log("Altium: " + (x2 or "НЕ НАЙДЕН — укажите altium_exe в settings.json"))
         self.after(200, self.poll)
 
@@ -352,7 +391,7 @@ class App(tk.Tk):
         if self.board_rgb:
             self.swatch.configure(bg="#%02x%02x%02x" % tuple(int(c * 255) for c in self.board_rgb), text="")
         else:
-            self.swatch.configure(bg=self.cget("bg"), text="Altium")
+            self.swatch.configure(bg=BRT["card"], text="Altium")
 
     # ---------- выбор файлов ----------
     # ---------- список плат ----------
@@ -367,9 +406,21 @@ class App(tk.Tk):
     def show_pre_thick(self, i):
         """Толщина по стеку слоёв из .PcbDoc (без Altium) — в строку списка; вне допуска строка красная."""
         pcb = self.jobs[i][1]
-        th = altium_export.pcb_stack(pcb).get("total_mm")
+        st = altium_export.pcb_stack(pcb)
+        th = st.get("total_mm")
+        self.stacks[os.path.normcase(pcb)] = st
         self.pre_thick[os.path.normcase(pcb)] = th
         self.set_row(i, thick="?" if th is None else "%.2f мм" % th)
+        self.on_select()
+
+    def on_select(self, _event=None):
+        """Выбранная в списке плата -> картинка её стека слоёв."""
+        sel = self.tree.selection()
+        if not sel:
+            self.stack_view.show(None, None)
+            return
+        pcb = self.jobs[self.tree.get_children().index(sel[0])][1]
+        self.stack_view.show(core.board_name(pcb), self.stacks.get(os.path.normcase(pcb)))
 
     def add_projects(self):
         start = os.path.dirname(self.jobs[-1][0]) if self.jobs else None
@@ -388,6 +439,10 @@ class App(tk.Tk):
                     messagebox.showwarning(APP_TITLE, "Файл платы не найден:\n" + pcb)
                     continue
                 self.add_job(prj, pcb)
+        if files and self.jobs:
+            last_row = self.tree.get_children()[-1]          # показать стек последней добавленной
+            self.tree.selection_set(last_row)
+            self.tree.see(last_row)
 
     def choose_pcbs(self, prj, pcbs):
         """Окно выбора плат, если в проекте их несколько. По умолчанию отмечена плата с именем проекта."""
@@ -396,20 +451,24 @@ class App(tk.Tk):
         dlg.title(APP_TITLE)
         dlg.transient(self)
         dlg.resizable(False, False)
-        body = ttk.Frame(dlg, padding=14)
+        dlg.configure(bg=BRT["card"])
+        body = ttk.Frame(dlg, padding=(20, 16), style="Card.TFrame")
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="В проекте %s несколько плат. Какие выгрузить?" % os.path.basename(prj)).pack(anchor="w")
+        ttk.Label(body, text="В проекте %s несколько плат" % os.path.basename(prj),
+                  style="CardTitle.TLabel").pack(anchor="w")
+        ttk.Label(body, text="Отметьте, какие выгрузить:", style="Card.TLabel").pack(anchor="w", pady=(2, 8))
         vars_ = []
         for pcb in pcbs:
             v = tk.BooleanVar(value=pcb == default)
-            ttk.Checkbutton(body, text=os.path.basename(pcb), variable=v).pack(anchor="w", pady=1)
+            ttk.Checkbutton(body, text=os.path.basename(pcb), variable=v,
+                            style="Card.TCheckbutton").pack(anchor="w", pady=1)
             vars_.append(v)
         chosen = []
 
         def ok():
             chosen.extend(p for p, v in zip(pcbs, vars_) if v.get())
             dlg.destroy()
-        ttk.Button(body, text="OK", command=ok).pack(anchor="e", pady=(10, 0))
+        ttk.Button(body, text="OK", style="Blue.TButton", width=10, command=ok).pack(anchor="e", pady=(14, 0))
         dlg.bind("<Return>", lambda e: ok())
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()
@@ -423,10 +482,13 @@ class App(tk.Tk):
             self.jobs[items.index(iid)] = None
             self.tree.delete(iid)
         self.jobs = [j for j in self.jobs if j]
+        self.restripe()
+        self.on_select()
 
     def clear_jobs(self):
         self.tree.delete(*self.tree.get_children())
         self.jobs = []
+        self.on_select()
 
     def set_row(self, i, status=None, thick=None, tag=None):
         iid = self.tree.get_children()[i]
@@ -439,8 +501,19 @@ class App(tk.Tk):
             vals[1] = status
         if thick is not None:
             vals[2] = thick
-        self.tree.item(iid, values=vals, tags=(tag,) if tag else ())
+        self.tree.item(iid, values=vals, tags=((tag,) if tag else ()) + (self.zebra(i),))
         self.tree.see(iid)
+
+    @staticmethod
+    def zebra(i):
+        """Чередование фона строк: каждая вторая строка чуть голубее."""
+        return "odd" if i % 2 else "even"
+
+    def restripe(self):
+        """После удаления строк чередование сбивается — пересчитать."""
+        for i, iid in enumerate(self.tree.get_children()):
+            tags = [t for t in self.tree.item(iid, "tags") if t not in ("odd", "even")]
+            self.tree.item(iid, tags=tuple(tags) + (self.zebra(i),))
 
     def pick_lib(self):
         p = filedialog.askopenfilename(title="Библиотека посадочных мест с 3D-моделями",
@@ -625,32 +698,36 @@ class App(tk.Tk):
         dlg.title(APP_TITLE)
         dlg.transient(self)
         dlg.resizable(False, False)
-        body = ttk.Frame(dlg, padding=16)
+        dlg.configure(bg=BRT["card"])
+        body = ttk.Frame(dlg, padding=(22, 18), style="Card.TFrame")
         body.pack(fill="both", expand=True)
         ok = sum(1 for r in results if r and "error" not in r)
-        ttk.Label(body, text="Готово: %d из %d" % (ok, len(results)),
-                  font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 6))
+        ttk.Label(body, text="Готово: %d из %d" % (ok, len(results)), style="CardTitle.TLabel",
+                  font=(ui_style.FONT, 13, "bold")).pack(anchor="w", pady=(0, 6))
+        F = ui_style.FONT
         any_bad = False
         for (prj, pcb), r in zip(self.run_jobs, results):
             r = r or {"error": "не выполнено"}
-            ttk.Separator(body).pack(fill="x", pady=4)
-            ttk.Label(body, text=core.board_name(pcb), font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            tk.Frame(body, height=1, bg=BRT["line"]).pack(fill="x", pady=8)
+            ttk.Label(body, text=core.board_name(pcb), style="Card.TLabel",
+                      font=(F, 10, "bold")).pack(anchor="w")
             if "error" in r:
-                tk.Label(body, fg="red", justify="left", wraplength=520, anchor="w",
-                         text="Ошибка: " + r["error"]).pack(anchor="w")
+                tk.Label(body, fg=BRT["red"], bg=BRT["card"], justify="left", wraplength=540, anchor="w",
+                         font=(F, 9), text="Ошибка: " + r["error"]).pack(anchor="w")
                 continue
-            ttk.Label(body, text="\n".join(r["paths"]), wraplength=520).pack(anchor="w")
+            ttk.Label(body, text="\n".join(r["paths"]), wraplength=540, style="Muted.TLabel").pack(anchor="w")
             th = r["thickness_mm"]
             bad = self.thickness_bad(th)
             any_bad |= bad
-            tk.Label(body, text="Толщина платы: %.2f мм" % th, fg="red" if bad else "black",
-                     font=("Segoe UI", 9, "bold" if bad else "normal")).pack(anchor="w")
+            tk.Label(body, text="Толщина платы: %.2f мм" % th, bg=BRT["card"],
+                     fg=BRT["red"] if bad else BRT["green"],
+                     font=(F, 9, "bold")).pack(anchor="w", pady=(2, 0))
         if any_bad:
-            tk.Label(body, fg="red", justify="left", wraplength=520, font=("Segoe UI", 9, "bold"),
+            tk.Label(body, fg=BRT["red"], bg=BRT["card"], justify="left", wraplength=540, font=(F, 9, "bold"),
                      text="\nТолщина отмеченных красным плат не соответствует реальной "
                           "(ожидается %.1f–%.1f мм).\nПоменяйте толщину в Altium: Design » Layer Stack "
                           "Manager, затем выгрузите эти платы заново." % (t_min, t_max)).pack(anchor="w")
-        ttk.Button(body, text="OK", command=dlg.destroy).pack(anchor="e", pady=(14, 0))
+        ttk.Button(body, text="OK", style="Blue.TButton", width=10, command=dlg.destroy).pack(anchor="e", pady=(16, 0))
         dlg.bind("<Return>", lambda e: dlg.destroy())
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()

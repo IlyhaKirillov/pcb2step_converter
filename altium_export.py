@@ -335,7 +335,8 @@ def pcb_stack(pcb_path):
     DIELHEIGHT (диэлектрик и маска, у маски DIELTYPE=3).
     Возвращает {"core_mm": медь + диэлектрик от Top Layer до Bottom Layer,
                 "mask_mm": маска сверху + снизу, "total_mm": core + mask (толщина платы в STEP),
-                "copper_layers": число слоёв меди}
+                "copper_layers": число слоёв меди,
+                "layers": [{"name", "kind": "mask"/"copper"/"dielectric", "mm", "material"}] сверху вниз}
     или {"error": причина}, если толщину надёжно не определить (тогда её покажет выгрузка).
     """
     import re
@@ -357,24 +358,32 @@ def pcb_stack(pcb_path):
         return {"error": "в файле платы не найден стек слоёв"}
     i_top, i_bot = ids.index(_STACK_TOP), ids.index(_STACK_BOT)
 
-    core = 0.0
+    core = mask = 0.0
     copper = 0
-    for i in order[i_top:i_bot + 1]:
+    stack = []                          # слои сверху вниз — для картинки стека в окне
+    for k, i in enumerate(order):
         rec = layers[i]
-        if "COPTHICK" in rec:
-            t = _len_mm(rec["COPTHICK"])
-            copper += 1
-        elif "DIELHEIGHT" in rec:
-            t = _len_mm(rec["DIELHEIGHT"])
+        inside = i_top <= k <= i_bot    # медь и диэлектрик между Top Layer и Bottom Layer
+        if inside and "COPTHICK" in rec:
+            kind, t = "copper", _len_mm(rec["COPTHICK"])
+        elif inside and "DIELHEIGHT" in rec:
+            kind, t = "dielectric", _len_mm(rec["DIELHEIGHT"])
+        elif not inside and rec.get("DIELTYPE") == "3":
+            kind, t = "mask", _len_mm(rec.get("DIELHEIGHT", "0mm"))
         else:
-            continue
+            continue                    # шелкография, паста и т.п. — толщины нет
         if t is None:
             return {"error": "непонятные единицы толщины слоя %s" % rec.get("NAME", "?")}
-        core += t
-    mask = sum(_len_mm(layers[i].get("DIELHEIGHT", "0mm")) or 0.0
-               for i in order if layers[i].get("DIELTYPE") == "3")
+        if kind == "mask":
+            mask += t
+        else:
+            core += t
+            copper += kind == "copper"
+        stack.append({"name": rec.get("NAME", "?"), "kind": kind, "mm": t,
+                      "material": rec.get("DIELMATERIAL", "").strip()})
     # Altium строит тело платы в STEP вместе с маской: BrakeLight_2026 — 1.20 + 0.50 = 1.70 мм в STEP
-    return {"core_mm": core, "mask_mm": mask, "total_mm": core + mask, "copper_layers": copper}
+    return {"core_mm": core, "mask_mm": mask, "total_mm": core + mask, "copper_layers": copper,
+            "layers": stack}
 
 
 # ---------------------------------------------------------------------------

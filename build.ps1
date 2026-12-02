@@ -1,10 +1,11 @@
 ﻿# Сборка pcb_step_plus: окружение Python -> exe (PyInstaller) -> архив release\pcb_step_plus_<версия>.zip
+#                       -> установщик release\pcb_step_plus_<версия>_setup.exe (если стоит Inno Setup 6)
 # Запуск из папки исходников:  .\build.ps1 [-Version v2] [-SkipInstall]
 # Если скрипты запрещены:      powershell -ExecutionPolicy Bypass -File .\build.ps1
 # Совместимо с Windows PowerShell 5.1.
 
 param(
-    [string]$Version = "v1.3",
+    [string]$Version = "v1.4",
     [switch]$SkipInstall
 )
 $ErrorActionPreference = "Stop"
@@ -37,6 +38,7 @@ $pyi = Join-Path $venv "Scripts\pyinstaller.exe"
     --paths $src `
     --icon (Join-Path $src "assets\icon.ico") `
     --add-data ((Join-Path $src "assets\icon.ico") + ";assets") `
+    --add-data ((Join-Path $src "assets\*.png") + ";assets") `
     --exclude-module vtkmodules --exclude-module matplotlib --exclude-module PIL `
     --exclude-module pytest --exclude-module IPython `
     (Join-Path $src "app.py")
@@ -55,7 +57,8 @@ $stage = Join-Path $b "stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage "source") | Out-Null
 Copy-Item $dist (Join-Path $stage "pcb_step_plus") -Recurse
-$srcFiles = @("*.py", "settings.json", "Инструкция.txt", "README.md", "CLAUDE.md", "requirements.txt", "build.ps1")
+$srcFiles = @("*.py", "settings.json", "Инструкция.txt", "README.md", "CLAUDE.md", "requirements.txt", "build.ps1",
+              "installer.iss")
 foreach ($m in $srcFiles) { Copy-Item (Join-Path $src $m) (Join-Path $stage "source") }
 Copy-Item (Join-Path $src "assets") (Join-Path $stage "source\assets") -Recurse
 Copy-Item (Join-Path $src "README.md") (Join-Path $stage "Для разработчика - README.md")
@@ -67,3 +70,17 @@ if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
 Remove-Item $stage -Recurse -Force
 Write-Host ("Готово: {0} ({1:N0} МБ)" -f $zip, ((Get-Item $zip).Length / 1MB))
+
+# 5. Установщик (Inno Setup 6: winget install JRSoftware.InnoSetup). Нет Inno Setup — только архив.
+$iscc = @((Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+          "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($iscc) {
+    Write-Host "Собираю установщик..."
+    & $iscc /Q ("/DAppVersion=" + $Version.TrimStart("v")) "/DDist=$dist" "/DOutDir=$rel" (Join-Path $src "installer.iss")
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup завершился с ошибкой" }
+    $setup = Join-Path $rel ("pcb_step_plus_" + $Version + "_setup.exe")
+    Write-Host ("Готово: {0} ({1:N0} МБ)" -f $setup, ((Get-Item $setup).Length / 1MB))
+} else {
+    Write-Host "Inno Setup 6 не найден — установщик не собран (winget install JRSoftware.InnoSetup)"
+}
