@@ -26,9 +26,11 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "1.8"
+APP_VERSION = "1.9"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
+# режимы меди (core.COPPER_MODES) -> подписи в окне
+COPPER_NAMES = {"none": "Нет", "open": "Открытая (без маски)", "all": "Вся (и под маской)"}
 AS_ALTIUM = "Как в Altium"
 CUSTOM = "Свой цвет"
 MIXED = "разные"                 # в поле «Цвет платы», когда у выделенных плат цвета разные
@@ -62,7 +64,8 @@ HELP = {
               "Справа от списка — версия выбранного Altium, при наведении на неё — полный путь. Программа проверена на AD 25; "
               "с AD 23 и AD 24 может не сработать — тогда пришлите журнал.",
     "out": "Куда сохранить результат. Если поле пустое — каждая плата в папку своего проекта.\n\n"
-           "К имени файла дописывается формат: ПЛАТА_214.step, ПЛАТА_242.step, ПЛАТА.prt.\n"
+           "К имени файла дописывается формат: ПЛАТА_214.step, ПЛАТА_242.step, ПЛАТА.prt. С медью — ещё режим: "
+           "ПЛАТА_Cu-open_214.step (открытая), ПЛАТА_Cu-all_214.step (вся).\n"
            "Если такой файл уже есть, программа спросит, заменить ли его.\n\n"
            "Раздел Gerber: у каждой платы своя папка ПЛАТА_Gerber — в указанной папке или, если поле "
            "пустое, в папке проекта в Production.",
@@ -79,6 +82,25 @@ HELP = {
              "в списке платам (несколько — с Ctrl или Shift) и к платам, которые вы добавите дальше. "
              "То же — правой кнопкой по строке списка.\n\n"
              "На белой плате белая шелкография будет плохо видна.",
+    # подсказка из частей: строка — абзац; (картинка, текст) — картинка из assets слева, текст справа
+    "copper": [
+        "Медь на верхней и нижней стороне платы. Нужна, чтобы на модели были видны площадки, "
+        "дорожки и отверстия. Медь ложится тонкой плёнкой поверх платы, поэтому файл растёт немного. "
+        "Режим виден в имени файла: _Cu-open или _Cu-all (без меди — без приписки).",
+        ("copper_none", "Нет\n"
+                        "Плата одного цвета маски, меди не видно. Самый лёгкий файл."),
+        ("copper_open", "Открытая (без маски)\n"
+                        "Вся медь, которую не закрывает маска: площадки под компоненты, контакты разъёмов "
+                        "и выводных деталей, кольца отверстий, тестовые точки, открытые полигоны. "
+                        "Цвет золотистый, как у лужения. Для сборок обычно хватает. Файл больше примерно на 10 %."),
+        ("copper_all", "Вся (и под маской)\n"
+                       "Открытая медь и всё, что спрятано под маской: дорожки и полигоны. Они видны чуть "
+                       "светлее платы, как на настоящей плате. Файл больше на 20–30 %."),
+        "Переходные отверстия (via). Altium сам не вырезает их в модели. Программа вырезает в плате "
+        "via диаметром от 1 мм — обычно это крепёжные отверстия — при любом режиме, даже «Нет». "
+        "Мелкие via (0.3–0.6 мм) не вырезаются, чтобы не утяжелять файл: при включённой меди на их месте "
+        "тёмная точка.",
+    ],
     "thickness": "Толщина платы считается из стека слоёв Altium (Design » Layer Stack Manager) "
                  "сразу при добавлении платы в список: медь + диэлектрик + маска, как в 3D-модели Altium. "
                  "После выгрузки в списке остаётся толщина из готовой модели.\n\n"
@@ -179,7 +201,9 @@ REZONIT_KITS = (
 
 
 class Tooltip:
-    """Всплывающая подсказка при наведении мыши на виджет."""
+    """Всплывающая подсказка при наведении мыши на виджет.
+    text — строка или список частей: строка — абзац, (картинка, текст) — картинка из assets слева
+    (ui_style.image; нет файла — только текст), текст справа, первая строка текста жирная."""
 
     def __init__(self, widget, text, delay_ms=300):
         self.widget, self.text, self.delay = widget, text, delay_ms
@@ -201,8 +225,43 @@ class Tooltip:
         self.tip.wm_overrideredirect(True)
         self.tip.attributes("-topmost", True)     # подсказка всегда поверх окон
         self.tip.wm_geometry("+%d+%d" % (x, y))
-        tk.Label(self.tip, text=self.text, justify="left", wraplength=420, bg="#FFFFFF", fg=BRT["text"],
-                 relief="solid", borderwidth=1, padx=10, pady=8, font=(ui_style.FONT, 9)).pack()
+        if isinstance(self.text, str):
+            tk.Label(self.tip, text=self.text, justify="left", wraplength=420, bg="#FFFFFF", fg=BRT["text"],
+                     relief="solid", borderwidth=1, padx=10, pady=8, font=(ui_style.FONT, 9)).pack()
+            return
+        box = tk.Frame(self.tip, bg="#FFFFFF", highlightthickness=1, highlightbackground=BRT["text"],
+                       padx=10, pady=8)
+        box.pack()
+        row = None                    # подряд идущие (картинка, текст) — колонки одного ряда
+        for part in self.text:
+            if isinstance(part, str):
+                row = None
+                tk.Label(box, text=part, justify="left", anchor="w", wraplength=760, bg="#FFFFFF",
+                         fg=BRT["text"], font=(ui_style.FONT, 9)).pack(fill="x", pady=4)
+                continue
+            if row is None:
+                row = tk.Frame(box, bg="#FFFFFF")
+                row.pack(fill="x", pady=4)
+            img, txt = part
+            col = tk.Frame(row, bg="#FFFFFF")
+            col.pack(side="left", anchor="n", padx=(0, 12))
+            width = 240
+            if ui_style.image(img):
+                tk.Label(col, image=ui_style.image(img), bg="#FFFFFF", bd=1, relief="solid").pack(anchor="w")
+                width = ui_style.image(img).width()
+            title, _, body = txt.partition("\n")
+            tk.Label(col, text=title, justify="left", anchor="w", bg="#FFFFFF", fg=BRT["text"],
+                     font=(ui_style.FONT, 9, "bold")).pack(fill="x", pady=(4, 0))
+            tk.Label(col, text=body, justify="left", anchor="w", wraplength=width, bg="#FFFFFF",
+                     fg=BRT["text"], font=(ui_style.FONT, 9)).pack(fill="x")
+        # большая подсказка не должна уходить за край экрана: иначе — над значком / левее
+        self.tip.update_idletasks()
+        w, h = self.tip.winfo_reqwidth(), self.tip.winfo_reqheight()
+        sw, sh = self.tip.winfo_screenwidth(), self.tip.winfo_screenheight()
+        if y + h > sh - 40:
+            y = max(0, self.widget.winfo_rooty() - h - 4)
+        x = max(0, min(x, sw - w - 4))
+        self.tip.wm_geometry("+%d+%d" % (x, y))
 
     def _hide(self, _e=None):
         if self.job:
@@ -456,11 +515,22 @@ class App(tk.Tk):
         self.lbl_prt = tk.Label(frm, fg="#b35c00", bg=BRT["card"], justify="left", anchor="w",
                                 font=(ui_style.FONT, 9),
                                 text="NX PRT: нужен сервер лицензий NX — подключитесь только через BRT VPN.")
-        self.lbl_prt.grid(row=8, column=1, columnspan=2, sticky="w", padx=6)
+        self.lbl_prt.grid(row=9, column=1, columnspan=2, sticky="w", padx=6)
         self.update_prt_hint()
 
+        # медь внешних слоёв: режимы core.COPPER_MODES
+        label_with_help(frm, 8, "Медь:", HELP["copper"], pad)
+        cu_row = ttk.Frame(frm, style="Card.TFrame")
+        cu_row.grid(row=8, column=1, columnspan=2, sticky="w", **pad)
+        cu_mode = last.get("copper", core.copper_mode(self.opt))
+        self.v_copper = tk.StringVar(value=COPPER_NAMES.get(cu_mode, COPPER_NAMES["none"]))
+        ttk.Combobox(cu_row, textvariable=self.v_copper, state="readonly", width=22,
+                     values=list(COPPER_NAMES.values())).pack(side="left")
+        ttk.Label(cu_row, text="крепёжные via вырезаются всегда",
+                  style="Muted.TLabel").pack(side="left", padx=8)
+
         opts = ttk.Frame(frm, style="Card.TFrame")
-        opts.grid(row=9, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        opts.grid(row=10, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
         self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
         ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models,
                         style="Card.TCheckbutton").pack(side="left")
@@ -468,8 +538,9 @@ class App(tk.Tk):
         self.v_open = tk.BooleanVar(value=last.get("open_folder", True))
         ttk.Checkbutton(opts, text="Открыть папку после выгрузки", variable=self.v_open,
                         style="Card.TCheckbutton").pack(side="left")
-        # строки 4–9 — только для STEP; строки раздела Gerber — с 10-й (показывается один набор)
-        self.step_rows = [w for w in frm.grid_slaves() if 4 <= int(w.grid_info()["row"]) <= 9]
+        # строки 4–10 — только для STEP; строки раздела Gerber — с 10-й (показывается один набор,
+        # поэтому совпадение номера строки 10 не мешает). Gerber-строк ещё нет, они ниже.
+        self.step_rows = [w for w in frm.grid_slaves() if 4 <= int(w.grid_info()["row"]) <= 10]
 
         # ---- настройки раздела Gerber ----
         label_with_help(frm, 10, "Состав:", HELP["gerber_files"], pad)
@@ -504,7 +575,8 @@ class App(tk.Tk):
         ttk.Button(rrow, text="Правила Резонита…", command=self.rezonit_rules).pack(side="left", padx=(0, 14))
         ttk.Checkbutton(rrow, text="Открыть папку", variable=self.v_open,
                         style="Card.TCheckbutton").pack(side="left")
-        self.gerber_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) >= 10]
+        self.gerber_rows = [w for w in frm.grid_slaves()
+                            if int(w.grid_info()["row"]) >= 10 and w not in self.step_rows]
 
         # ---- кнопка, прогресс и журнал ----
         act = ttk.Frame(body)
@@ -999,6 +1071,7 @@ class App(tk.Tk):
             self.start_gerber(jobs, out_user, opt)
             return
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
+        opt["copper"] = next((k for k, n in COPPER_NAMES.items() if n == self.v_copper.get()), "none")
         if not opt["formats"]:
             messagebox.showerror(APP_TITLE, "Выберите хотя бы один формат")
             return
@@ -1056,7 +1129,7 @@ class App(tk.Tk):
             messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
             return
         self.save_state(jobs, out_user, models_library=opt["models_library"], update_models=opt["update_models"],
-                        formats=[k for k in ("214", "242", "prt") if self.v_fmt[k].get()])
+                        formats=[k for k in ("214", "242", "prt") if self.v_fmt[k].get()], copper=opt["copper"])
         # прогресс: у каждой платы два шага — Altium и сборка
         self.launch(jobs, 2, core.run_batch, out_user, opt)
 
@@ -1258,7 +1331,8 @@ def main():
         ap.add_argument("--project", required=True, action="append")
         ap.add_argument("--pcb", action="append", help="плата для каждого --project (по порядку)")
         ap.add_argument("--out")
-        ap.add_argument("--copper", action="store_true")
+        ap.add_argument("--copper", nargs="?", const="all", choices=core.COPPER_MODES,
+                        help="медь: none, open (открытая), all (и под маской); без значения — all")
         ap.add_argument("--board-color", help="цвет платы r,g,b (0..1)")
         ap.add_argument("--lib", help="библиотека 3D-моделей .PcbLib (приоритетная)")
         ap.add_argument("--no-models", action="store_true", help="не обновлять 3D-модели из библиотек")
@@ -1270,7 +1344,7 @@ def main():
         ap.add_argument("--bom", action="store_true", help="с --gerber: ещё BOM платы (xlsx)")
         ap.add_argument("--kits", type=int, help="с --bom: сколько комплектов заказывать (по умолчанию 1)")
         a = ap.parse_args()
-        opt["copper"] = a.copper or opt["copper"]
+        opt["copper"] = a.copper or core.copper_mode(opt)
         if a.formats:
             opt["formats"] = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
         if a.lib:

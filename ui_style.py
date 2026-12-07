@@ -44,7 +44,7 @@ def apply_style(root, asset):
     asset(имя_файла) -> путь к файлу в папке assets."""
     c = BRT
     for name in ("help", "header_stripes", "check_off", "check_hover", "check_on", "check_on_hover",
-                 "check_disabled", "check_disabled_on"):
+                 "check_disabled", "check_disabled_on", "copper_none", "copper_open", "copper_all"):
         try:
             IMAGES[name] = tk.PhotoImage(master=root, file=asset(name + ".png"))
         except tk.TclError:
