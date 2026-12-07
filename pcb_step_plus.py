@@ -49,6 +49,10 @@ DEFAULTS = {
     "update_models": True,          # обновить 3D-модели из библиотек перед выгрузкой STEP
     "models_library": "",           # библиотека .PcbLib с приоритетом (например, BRT_Components)
     "gerber_paste": False,          # вкладка Gerber: добавить слои пасты (для трафарета)
+    "gerber_bom": False,            # вкладка Gerber: BOM в xlsx вместе с Gerber
+    "bom_kits": 1,                  # BOM: сколько комплектов (плат) заказывать
+    "bom_reserve_pct": 10,          # BOM: запас на пассивку (R, C, L, FB), % от количества
+    "bom_reserve_min": 2,           # BOM: ... но не меньше стольких штук
 }
 
 
@@ -361,10 +365,14 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
     """Gerber и сверловка для производства по очереди для каждой платы (вкладка «Gerber»).
     Сборки STEP нет — только Altium и обработка файлов (gerber_prod). Ошибка одной платы не
     останавливает остальные. status(i, state, info): "altium", "done" (info — результат), "error".
-    Возвращает для каждой платы результат gerber_prod.finish или {"error": текст}."""
+    Возвращает для каждой платы результат gerber_prod.finish или {"error": текст}.
+    С opt["gerber_bom"] — ещё BOM платы (результат: "bom" — итог bom.make_board_bom), а для нескольких
+    плат — общий лист закупки (результат: "purchase" — путь, у каждой платы, что в него вошла)."""
     import gerber_prod
+    import bom
     x2 = _altium_exe(opt)
     results = [None] * len(jobs)
+    boms = []                   # (плата, позиции) для листа закупки
     for i, (project, pcb) in enumerate(jobs):
         board = board_name(pcb)
         blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
@@ -378,9 +386,21 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
             stack = altium_export.pcb_stack(pcb)
             codes = altium_export.prod_plot_codes(stack, paste=opt.get("gerber_paste", False))
             blog("Выгрузка Gerber и сверловки из Altium (окно Altium откроется и закроется само)")
+            comp_file = os.path.join(work, "components.txt") if opt.get("gerber_bom") else None
             src = altium_export.run_production(x2, project, pcb, work, codes,
-                                               timeout=opt["altium_timeout_s"], log=blog)
-            results[i] = gerber_prod.finish(src, production_dir(project, board, out), board, stack, blog)
+                                               timeout=opt["altium_timeout_s"], log=blog, bom_path=comp_file)
+            dest = production_dir(project, board, out)
+            results[i] = gerber_prod.finish(src, dest, board, stack, blog)
+            if comp_file:
+                try:
+                    b = bom.make_board_bom(comp_file, project, dest, board, opt, blog)
+                except PermissionError:
+                    b = {"path": None, "rows": [], "warnings": [
+                        "BOM: файл %s_BOM.xlsx открыт в Excel — закройте его и выгрузите заново." % board]}
+                results[i]["bom"] = b
+                results[i]["warnings"] += b["warnings"]
+                if b["path"]:
+                    boms.append((i, board, b["rows"]))
             blog("Готово: " + results[i]["zip"])
             for w in results[i]["warnings"]:
                 blog("ВНИМАНИЕ: " + w)
@@ -391,6 +411,17 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
             status(i, "error", str(e))
         finally:
             shutil.rmtree(work, ignore_errors=True)
+    if len(boms) > 1:
+        # общий лист закупки: в папке выгрузки или рядом с папками плат первого проекта (Production)
+        first = next(r for r in results if r and r.get("bom", {}).get("path"))
+        path = os.path.join(out or os.path.dirname(first["folder"]), "BOM_закупка.xlsx")
+        try:
+            bom.write_purchase(path, [(b, rows) for _, b, rows in boms], opt)
+            log("Лист закупки по всем платам: " + path)
+            for i, _, _ in boms:
+                results[i]["purchase"] = path
+        except PermissionError:
+            log("ВНИМАНИЕ: %s открыт в Excel — лист закупки не записан" % path)
     return results
 
 
