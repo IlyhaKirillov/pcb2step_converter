@@ -26,7 +26,7 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "1.9"
+APP_VERSION = "2.0"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -68,6 +68,8 @@ HELP = {
            "ПЛАТА_Cu-open_214.step (открытая), ПЛАТА_Cu-all_214.step (вся).\n"
            "Если такой файл уже есть, программа спросит, заменить ли его.\n\n"
            "Раздел Gerber: у каждой платы своя папка ПЛАТА_Gerber — в указанной папке или, если поле "
+           "пустое, в папке проекта в Production.\n\n"
+           "Раздел Assembly: файл ПРОЕКТ_Assembly\\ПЛАТА_Assembly.html — в указанной папке или, если поле "
            "пустое, в папке проекта в Production.",
     "lib": "Библиотека посадочных мест BRT (обычно BRT_Components.PcbLib).\n\n"
            "Перед выгрузкой из неё подтягиваются актуальные 3D-модели компонентов — "
@@ -155,6 +157,25 @@ HELP = {
               "Для этого нужно указать библиотеку 3D-моделей.\n\n"
               "Снимите галочку, если нужны модели компонентов такими, какие используются в проекте, "
               "без обновления. Тогда библиотеку можно не указывать.",
+    "assembly": "Помощник ручной пайки: один HTML-файл, открывается в любом браузере без интернета.\n\n"
+                "В нём плата сверху и снизу (2D и 3D, можно крутить) и вкладки: BOM — все позиции таблицей "
+                "со ссылками, Guide — текущая позиция крупно, Parts — все компоненты по одному. Позиция одна "
+                "на обе стороны (все резисторы одного номинала — за один подход), тип SMD/THT и сторона — "
+                "рядом. Выбранная позиция подсвечивает площадки и места всех своих компонентов; отмеченный "
+                "«Запаян» компонент появляется на плате. Настройки (⚙): светлая тема, порядок пайки.\n\n"
+                "Прогресс хранится в браузере на этом компьютере и не теряется при закрытии. Чтобы передать "
+                "его другому человеку или на другой компьютер — меню ⋯ » «Сохранить прогресс в файл» и «Загрузить».\n\n"
+                "Несколько одинаковых плат — кнопка «+» в шапке файла («Плата 1 из 1»): у каждой свой прогресс.\n"
+                "«3D-вид» — окно 3D с моделями компонентов; без него файл легче.\n\n"
+                "Altium запускается один раз на плату: Gerber, сверловка, STEP и площадки компонентов. "
+                "Ссылки «Купить» и «Даташит» — из параметров Link в схеме, как в BOM.\n\n"
+                "В списке плат колонка «Сборка» показывает, собран ли файл. Открыть его — кнопка "
+                "«Открыть в браузере» на панели «Сборка» справа или правая кнопка по строке.",
+    "asm_view": "Готовый HTML выбранной платы: как плата выглядит в нём сверху и снизу, у каких компонентов "
+                "нет 3D-модели (в файле они только подсвечиваются площадками, картинки нет).\n\n"
+                "Если плату (.PcbDoc) меняли после выгрузки, сверху будет предупреждение — соберите HTML заново. "
+                "Прогресс пайки после новой выгрузки сохраняется.\n\n"
+                "Прогресс в окне не виден: он хранится в браузере.",
 }
 
 
@@ -359,14 +380,15 @@ class App(tk.Tk):
         last = load_last()
         self.q = queue.Queue()
         self.worker = None
-        self.mode = "step"                   # раздел: "step" или "gerber" (левая панель)
+        self.mode = "step"                   # раздел: "step", "gerber" или "assembly" (левая панель)
         self.jobs = []                     # [(проект, плата)] в порядке списка
         self.pre_thick = {}                  # плата -> толщина по стеку слоёв (мм) или None
         self.stacks = {}                     # плата -> результат altium_export.pcb_stack
         self.colors = {}                     # job_key -> (название цвета, [r, g, b] 0..1 или None)
+        self.asm_html = dict(last.get("asm_html", {}))   # job_key -> путь к последнему HTML сборки
 
         ui_style.Header(self, resource("logo_header.png"), APP_TITLE,
-                        "Bauman Racing Team  ·  проект Altium → STEP-модель и Gerber для производства  ·  v"
+                        "Bauman Racing Team  ·  проект Altium → STEP-модель, Gerber и помощник пайки  ·  v"
                         + APP_VERSION).pack(fill="x")
         tk.Frame(self, height=4, bg=BRT["orange"]).pack(fill="x")      # оранжевая полоса под шапкой
 
@@ -377,6 +399,7 @@ class App(tk.Tk):
         self.nav.pack(side="left", fill="y")
         self.nav.add("step", "PCB → STEP", "3D-модель для CAD")
         self.nav.add("gerber", "Gerber", "файлы для производства")
+        self.nav.add("assembly", "Assembly", "помощник пайки")
         body = ttk.Frame(main, padding=(16, 14, 16, 12))
         body.pack(side="left", fill="both", expand=True)
         body.columnconfigure(0, weight=1)
@@ -400,12 +423,14 @@ class App(tk.Tk):
         tf.rowconfigure(0, weight=1)
         # первая колонка (#0) — образец цвета и имя платы; колонки не растягиваются, «Проект» — по
         # длине самого длинного пути, лишнее листается горизонтальной полосой
-        self.tree = ttk.Treeview(tf, columns=("status", "thick", "color", "project"), show="tree headings",
-                                 height=5, selectmode="extended")   # 5 строк: место под строку Altium
+        # «Сборка» (asm) видна только в разделе Assembly (displaycolumns в set_mode)
+        self.tree = ttk.Treeview(tf, columns=("status", "thick", "color", "project", "asm"), show="tree headings",
+                                 height=5, selectmode="extended",   # 5 строк: место под строку Altium
+                                 displaycolumns=("status", "thick", "color", "project"))
         self.tree.heading("#0", text="Плата", anchor="w")
         self.tree.column("#0", width=170, minwidth=120, stretch=False, anchor="w")
         for col, title, w in (("status", "Состояние", 110), ("thick", "Толщина", 75),
-                              ("color", "Цвет", 120), ("project", "Проект", 260)):
+                              ("color", "Цвет", 120), ("project", "Проект", 260), ("asm", "Сборка", 90)):
             self.tree.heading(col, text=title, anchor="w")
             self.tree.column(col, width=w, minwidth=60, stretch=False, anchor="w")
         self.tree.tag_configure("bad", foreground=BRT["red"])
@@ -428,6 +453,15 @@ class App(tk.Tk):
         c_stack.grid(row=0, column=1, rowspan=2, sticky="nsew")
         self.stack_view = ui_style.StackView(ist, self.thickness_bad, width=390, height=300)
         self.stack_view.pack(fill="both", expand=True)
+        # в разделе Assembly на том же месте — готовый HTML выбранной платы (set_mode меняет карточки)
+        self.c_stack = c_stack
+        self.c_asm, ia = ui_style.card(body, "Сборка", HELP["asm_view"], help_icon)
+        self.c_asm.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        self.asm_view = ui_style.AsmView(ia, on_open=lambda: self.open_selected(self.open_html),
+                                         on_folder=lambda: self.open_selected(self.open_html_folder))
+        self.asm_view.pack(fill="both", expand=True)
+        self.c_asm.grid_remove()
+        self.asm_cache = {}                  # путь HTML -> (время изменения, сводка assembly.read_summary)
 
         # ---- карточка «Настройки» ----
         c_set, frm = ui_style.card(body, "Настройки")
@@ -578,6 +612,25 @@ class App(tk.Tk):
         self.gerber_rows = [w for w in frm.grid_slaves()
                             if int(w.grid_info()["row"]) >= 10 and w not in self.step_rows]
 
+        # ---- настройки раздела Assembly (строки 15–17; библиотека и цвет — общие строки 4–6) ----
+        label_with_help(frm, 15, "Сборка:", HELP["assembly"], pad)
+        arow2 = ttk.Frame(frm, style="Card.TFrame")
+        arow2.grid(row=15, column=1, columnspan=2, sticky="w", **pad)
+        self.v_asm3d = tk.BooleanVar(value=last.get("assembly_3d", bool(self.opt.get("assembly_3d", True))))
+        ttk.Checkbutton(arow2, text="3D-вид", variable=self.v_asm3d,
+                        style="Card.TCheckbutton").pack(side="left")
+        arow3 = ttk.Frame(frm, style="Card.TFrame")
+        arow3.grid(row=16, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        ttk.Checkbutton(arow3, text="Обновить 3D-модели из библиотек", variable=self.v_models,
+                        style="Card.TCheckbutton").pack(side="left")
+        help_icon(arow3, HELP["models"], bg=BRT["card"]).pack(side="left", padx=(4, 18))
+        self.v_asm_open = tk.BooleanVar(value=last.get("asm_open", True))
+        ttk.Checkbutton(arow3, text="Открыть в браузере после выгрузки", variable=self.v_asm_open,
+                        style="Card.TCheckbutton").pack(side="left")
+        self.asm_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) >= 15]
+        # библиотека 3D-моделей и цвет платы нужны и для сборки
+        self.asm_rows += [w for w in self.step_rows if 4 <= int(w.grid_info()["row"]) <= 6]
+
         # ---- кнопка, прогресс и журнал ----
         act = ttk.Frame(body)
         act.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(12, 0))
@@ -610,7 +663,7 @@ class App(tk.Tk):
         x2 = self.altium_path()
         self.log("Altium: " + x2 + ("" if os.path.isfile(x2) else
                                     " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
-        self.set_mode(last.get("mode") if last.get("mode") in ("step", "gerber") else "step")
+        self.set_mode(last.get("mode") if last.get("mode") in ("step", "gerber", "assembly") else "step")
         self.after(200, self.poll)
 
     # ---------- версия Altium Designer ----------
@@ -709,11 +762,23 @@ class App(tk.Tk):
             return
         self.mode = mode
         self.nav.select(mode)
-        show, hide = (self.step_rows, self.gerber_rows) if mode == "step" else (self.gerber_rows, self.step_rows)
-        for w in hide:
-            w.grid_remove()
+        show = {"step": self.step_rows, "gerber": self.gerber_rows, "assembly": self.asm_rows}[mode]
+        for w in self.step_rows + self.gerber_rows + self.asm_rows:
+            if w not in show:
+                w.grid_remove()
         for w in show:
             w.grid()
+        # толщина в разделе Assembly не нужна, вместо неё — колонка «Сборка»
+        self.tree.configure(displaycolumns=("status", "asm", "color", "project") if mode == "assembly"
+                            else ("status", "thick", "color", "project"))
+        # справа: стек слоёв или, в разделе Assembly, готовый HTML
+        if mode == "assembly":
+            self.c_stack.grid_remove()
+            self.c_asm.grid()
+        else:
+            self.c_asm.grid_remove()
+            self.c_stack.grid()
+        self.fit_project_column()
         self.update_prt_hint()
         # проверка толщины есть только в разделе STEP — перекрасить строки и стек
         for i, iid in enumerate(self.tree.get_children()):
@@ -724,6 +789,9 @@ class App(tk.Tk):
         if mode == "step":
             self.btn.configure(text="Выгрузить в STEP")
             self.lbl_out.configure(text="Пусто — каждая плата сохранится в папку своего проекта")
+        elif mode == "assembly":
+            self.btn.configure(text="Собрать HTML")
+            self.lbl_out.configure(text="Пусто — в папку проекта, в Production\\<проект>_Assembly")
         else:
             self.btn.configure(text="Выгрузить Gerber")
             # коротко, чтобы влезло в одну строку; про указанную папку — в подсказке «?»
@@ -851,6 +919,12 @@ class App(tk.Tk):
             self.on_select()
         m = tk.Menu(self, tearoff=False, bg=BRT["card"], activebackground=BRT["select"],
                     activeforeground=BRT["text"], font=(ui_style.FONT, 9))
+        if self.mode == "assembly":
+            i = self.tree.get_children().index(iid)
+            st = "normal" if self.asm_file(i) else "disabled"
+            m.add_command(label="Открыть в браузере", state=st, command=lambda: self.open_html(i))
+            m.add_command(label="Открыть папку", state=st, command=lambda: self.open_html_folder(i))
+            m.add_separator()
         for name, rgb in BOARD_COLORS.items():
             m.add_command(label=name, image=ui_style.swatch(rgb), compound="left",
                           command=lambda n=name, c=rgb: self.set_color(n, c))
@@ -870,7 +944,8 @@ class App(tk.Tk):
     def fit_project_column(self):
         """«Проект» — по длине самого длинного пути, но не уже свободного места в списке."""
         need = max([self.project_font.measure(prj) for prj, _ in self.jobs] + [0]) + 24
-        others = sum(self.tree.column(c, "width") for c in ("#0", "status", "thick", "color"))
+        shown = [c for c in self.tree["displaycolumns"] if c != "project"]
+        others = sum(self.tree.column(c, "width") for c in ["#0"] + shown)
         free = self.tree.winfo_width() - others - 4
         width = max(need, free, 120)
         if width != self.tree.column("project", "width"):
@@ -890,9 +965,42 @@ class App(tk.Tk):
         name, rgb = color or (self.board_color_name, self.board_rgb)
         self.colors[self.job_key(prj, pcb)] = (name, rgb)
         self.tree.insert("", "end", text=core.board_name(pcb), image=ui_style.swatch(rgb),
-                         values=("ждёт", "", self.color_text(name, rgb), prj))
+                         values=("ждёт", "", self.color_text(name, rgb), prj, ""))
+        self.show_asm(len(self.jobs) - 1)
         self.fit_project_column()
         self.show_pre_thick(len(self.jobs) - 1)
+
+    # ---------- HTML сборки в списке ----------
+    def asm_file(self, i):
+        """HTML сборки платы i: запомненный после выгрузки или в папке проекта по умолчанию; None — нет."""
+        prj, pcb = self.jobs[i]
+        for p in (self.asm_html.get(self.job_key(prj, pcb)), core.assembly_path(prj, core.board_name(pcb), None)):
+            if p and os.path.isfile(p):
+                return p
+        return None
+
+    def show_asm(self, i):
+        """Колонка «Сборка»: «собран», если файл есть; «нет файла», если выгружали, а файл пропал.
+        Открывается файл только кнопкой на панели «Сборка» или через правую кнопку, не щелчком по строке."""
+        prj, pcb = self.jobs[i]
+        if self.asm_file(i):
+            text = "собран"
+        else:
+            text = "нет файла" if self.job_key(prj, pcb) in self.asm_html else ""
+        self.tree.set(self.tree.get_children()[i], "asm", text)
+
+    def open_html(self, i):
+        p = self.asm_file(i)
+        if not p:
+            self.show_asm(i)
+            messagebox.showinfo(APP_TITLE, "Файла сборки нет — нажмите «Собрать HTML».")
+            return
+        os.startfile(p)                                   # браузер по умолчанию
+
+    def open_html_folder(self, i):
+        p = self.asm_file(i)
+        if p:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
 
     def show_pre_thick(self, i):
         """Толщина по стеку слоёв из .PcbDoc (без Altium) — в строку списка; вне допуска строка красная."""
@@ -910,9 +1018,42 @@ class App(tk.Tk):
         self.show_selected_color()
         if not sel:
             self.stack_view.show(None, None)
+            self.asm_view.show(None)
             return
-        pcb = self.jobs[self.tree.get_children().index(sel[0])][1]
+        i = self.tree.get_children().index(sel[0])
+        pcb = self.jobs[i][1]
         self.stack_view.show(core.board_name(pcb), self.stacks.get(os.path.normcase(pcb)))
+        if self.mode == "assembly":
+            self.show_asm_view(i)
+
+    def show_asm_view(self, i):
+        """Панель «Сборка»: сводка HTML платы i (из кэша, пока файл не изменился)."""
+        prj, pcb = self.jobs[i]
+        board = core.board_name(pcb)
+        p = self.asm_file(i)
+        if not p:
+            gone = self.job_key(prj, pcb) in self.asm_html
+            self.asm_view.show(board, text=("Файл сборки не найден:\n%s\n\nСоберите HTML заново."
+                                            % self.asm_html[self.job_key(prj, pcb)]) if gone else
+                               "HTML ещё не собран.\nНажмите «Собрать HTML».")
+            return
+        mt = os.path.getmtime(p)
+        cached = self.asm_cache.get(p)
+        if not cached or cached[0] != mt:
+            try:
+                import assembly
+                cached = self.asm_cache[p] = (mt, assembly.read_summary(p))
+            except Exception as e:
+                self.asm_view.show(board, text="Не удалось прочитать файл:\n%s\n\n%s" % (p, e))
+                return
+        stale = os.path.exists(pcb) and os.path.getmtime(pcb) > mt
+        self.asm_view.show(board, cached[1], warn="Плата изменена после выгрузки — соберите HTML заново."
+                           if stale else "")
+
+    def open_selected(self, action):
+        sel = self.tree.selection()
+        if sel:
+            action(self.tree.get_children().index(sel[0]))
 
     def add_projects(self):
         start = os.path.dirname(self.jobs[-1][0]) if self.jobs else None
@@ -990,7 +1131,7 @@ class App(tk.Tk):
             # без явного цвета строка красная, если толщина по стеку слоёв вне допуска
             th = self.pre_thick.get(os.path.normcase(self.jobs[i][1]))
             tag = "bad" if th is not None and self.thickness_bad(th) else None
-        vals = list(self.tree.item(iid, "values"))         # состояние, толщина, цвет, проект
+        vals = list(self.tree.item(iid, "values"))         # состояние, толщина, цвет, проект, сборка
         if status is not None:
             vals[0] = status
         if thick is not None:
@@ -1069,6 +1210,9 @@ class App(tk.Tk):
         opt["altium_exe"] = x2
         if self.mode == "gerber":
             self.start_gerber(jobs, out_user, opt)
+            return
+        if self.mode == "assembly":
+            self.start_assembly(jobs, out_user, opt)
             return
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
         opt["copper"] = next((k for k, n in COPPER_NAMES.items() if n == self.v_copper.get()), "none")
@@ -1164,6 +1308,33 @@ class App(tk.Tk):
                         bom_kits=opt["bom_kits"])
         self.launch(jobs, 1, core.run_production_batch, out_user, opt)
 
+    def start_assembly(self, jobs, out_user, opt):
+        """Раздел Assembly: проверки и запуск. Файл HTML заменяется без вопроса: прогресс пайки
+        хранится в браузере по имени проекта и платы и после новой выгрузки остаётся.
+        Комплекты (несколько одинаковых плат) добавляются в самом HTML кнопкой «+» — файл с одной платой."""
+        opt["bom_kits"] = 1
+        paths = {}
+        for prj, pcb in jobs:
+            p = core.assembly_path(prj, core.board_name(pcb), out_user or None)
+            paths.setdefault(os.path.normcase(os.path.abspath(p)), []).append(p)
+        dup = [v[0] for v in paths.values() if len(v) > 1]
+        if dup:
+            messagebox.showerror(APP_TITLE, "У нескольких плат совпадёт файл сборки:\n%s\n\n"
+                                 "Уберите лишнюю плату из списка." % "\n".join(dup))
+            return
+        opt["assembly_3d"] = self.v_asm3d.get()
+        opt["board_colors"] = [self.colors[self.job_key(prj, pcb)][1] for prj, pcb in jobs]
+        opt["update_models"] = self.v_models.get()
+        opt["models_library"] = self.v_lib.get().strip()
+        if opt["models_library"] and not os.path.exists(opt["models_library"]):
+            messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
+            return
+        self.save_state(jobs, out_user, assembly_3d=opt["assembly_3d"],
+                        asm_open=self.v_asm_open.get(), models_library=opt["models_library"],
+                        update_models=opt["update_models"])
+        # два шага на плату: Altium и сборка HTML
+        self.launch(jobs, 2, core.run_assembly_batch, out_user, opt)
+
     def save_state(self, jobs, out_user, **extra):
         """Запомнить список плат и настройки в last.json (дополняя то, что там уже есть)."""
         d = load_last()
@@ -1184,7 +1355,8 @@ class App(tk.Tk):
         self.set_busy(True)
         self.bar.configure(mode="determinate", maximum=steps_per_job * len(jobs), value=0)
         self.log("-" * 60)
-        self.log("Плат в очереди: %d (%s)" % (len(jobs), "Gerber" if self.mode == "gerber" else "STEP"))
+        self.log("Плат в очереди: %d (%s)" % (len(jobs), {"gerber": "Gerber", "assembly": "Assembly"}
+                                               .get(self.mode, "STEP")))
 
         def work():
             try:
@@ -1211,7 +1383,7 @@ class App(tk.Tk):
     def thickness_bad(self, th):
         # в разделе Gerber толщину не проверяем: её задают при заказе, а у панелей стек часто
         # оставлен по умолчанию — красный цвет там только мешал бы
-        if self.mode == "gerber":
+        if self.mode in ("gerber", "assembly"):
             return False
         t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
         return not (t_min - 1e-6 <= th <= t_max + 1e-6)
@@ -1220,7 +1392,15 @@ class App(tk.Tk):
         if state == "altium":
             self.set_row(i, status="Altium…")
         elif state == "build":
-            self.set_row(i, status="сборка STEP…")
+            self.set_row(i, status="сборка HTML…" if self.run_mode == "assembly" else "сборка STEP…")
+            self.bar.step(1)
+        elif state == "done" and "html" in info:         # Assembly: файл запомнить, в колонке «Открыть»
+            prj, pcb = self.run_jobs[i]
+            self.asm_html[self.job_key(prj, pcb)] = info["html"]
+            self.set_row(i, status="проверьте" if info["warnings"] else "готово",
+                         tag="warn" if info["warnings"] else "ok")
+            self.show_asm(i)
+            self.on_select()                             # панель «Сборка» — по новому файлу
             self.bar.step(1)
         elif state == "done" and "zip" in info:          # Gerber: есть замечания — оранжевым
             self.set_row(i, status="проверьте" if info["warnings"] else "готово",
@@ -1241,7 +1421,15 @@ class App(tk.Tk):
         if error:
             messagebox.showerror(APP_TITLE, "Не получилось:\n\n" + error)
             return
-        if self.v_open.get():
+        if self.run_mode == "assembly":
+            d = load_last()
+            d["asm_html"] = self.asm_html
+            save_last(d)
+            if self.v_asm_open.get():
+                for r in results:
+                    if r and r.get("html"):
+                        os.startfile(r["html"])
+        elif self.v_open.get():
             # открыть каждую папку с результатами один раз
             opened = set()
             for r in results:
@@ -1276,6 +1464,14 @@ class App(tk.Tk):
             if "error" in r:
                 tk.Label(body, fg=BRT["red"], bg=BRT["card"], justify="left", wraplength=540, anchor="w",
                          font=(F, 9), text="Ошибка: " + r["error"]).pack(anchor="w")
+                continue
+            if "html" in r:                              # Assembly: файл, позиции, замечания
+                ttk.Label(body, text=r["html"], wraplength=540, style="Muted.TLabel").pack(anchor="w")
+                tk.Label(body, bg=BRT["card"], fg=BRT["text"], justify="left", anchor="w", font=(F, 9),
+                         text="Позиций %d, компонентов %d" % (r["lines"], r["count"])).pack(anchor="w", pady=(2, 0))
+                for w in r["warnings"]:
+                    tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
+                             font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
                 continue
             if "zip" in r:                               # Gerber: архив, главное из паспорта, замечания
                 ttk.Label(body, text=r["zip"], wraplength=540, style="Muted.TLabel").pack(anchor="w")
@@ -1342,7 +1538,10 @@ def main():
                              "или <проект>\\Production\\плата_Gerber)")
         ap.add_argument("--paste", action="store_true", help="с --gerber: добавить слои пасты")
         ap.add_argument("--bom", action="store_true", help="с --gerber: ещё BOM платы (xlsx)")
-        ap.add_argument("--kits", type=int, help="с --bom: сколько комплектов заказывать (по умолчанию 1)")
+        ap.add_argument("--kits", type=int, help="с --bom или --assembly: сколько комплектов (по умолчанию 1)")
+        ap.add_argument("--assembly", action="store_true",
+                        help="HTML-помощник пайки вместо STEP (файл: --out\\<проект>_Assembly\\<плата>_Assembly.html "
+                             "или <проект>\\Production\\<проект>_Assembly\\...)")
         a = ap.parse_args()
         opt["copper"] = a.copper or core.copper_mode(opt)
         if a.formats:
@@ -1367,7 +1566,9 @@ def main():
                 lf.write(m + "\n")
                 lf.flush()
             try:
-                if a.gerber:
+                if a.assembly:
+                    res = core.run_assembly_batch(jobs, a.out, opt, core.Logger(sink))
+                elif a.gerber:
                     res = core.run_production_batch(jobs, a.out, opt, core.Logger(sink))
                 else:
                     res = core.run_batch(jobs, a.out, opt, core.Logger(sink))
@@ -1375,7 +1576,7 @@ def main():
                 lf.write(traceback.format_exc())
                 sys.exit(1)
             for (prj, pcb), r in zip(jobs, res):
-                done = r.get("zip") or ", ".join(r.get("paths", []))
+                done = r.get("zip") or r.get("html") or ", ".join(r.get("paths", []))
                 lf.write("ИТОГ %s: %s\n" % (core.board_name(pcb), r.get("error") or done))
             if any("error" in r for r in res):
                 sys.exit(1)

@@ -5,7 +5,7 @@
 # Совместимо с Windows PowerShell 5.1.
 
 param(
-    [string]$Version = "v1.9",
+    [string]$Version = "v2.0",
     [switch]$SkipInstall
 )
 $ErrorActionPreference = "Stop"
@@ -39,7 +39,8 @@ $pyi = Join-Path $venv "Scripts\pyinstaller.exe"
     --icon (Join-Path $src "assets\icon.ico") `
     --add-data ((Join-Path $src "assets\icon.ico") + ";assets") `
     --add-data ((Join-Path $src "assets\*.png") + ";assets") `
-    --exclude-module vtkmodules --exclude-module matplotlib --exclude-module PIL `
+    --add-data ((Join-Path $src "assets\assembly.html") + ";assets") `
+    --exclude-module vtkmodules --exclude-module matplotlib `
     --exclude-module pytest --exclude-module IPython `
     (Join-Path $src "app.py")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller завершился с ошибкой" }
