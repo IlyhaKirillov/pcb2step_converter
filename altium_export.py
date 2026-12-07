@@ -51,6 +51,54 @@ STEP_CFG = (
 
 MEDIUM = "pcb_step_plus"
 
+# ---------------------------------------------------------------------------
+# Gerber для производства (вкладка «Gerber»). Настройки — как в OutJob, по которому заказывались
+# платы в Резоните (Production-February-2026\PCBs\BRT_RZNT_1\Job1.OutJob), и по инструкции Резонита
+# для Altium: мм 4:4, встроенные апертуры (RS274X), без зеркала, Include unconnected mid-layer pads.
+# ---------------------------------------------------------------------------
+MECH_BASE = 16908288                    # Mechanical N = MECH_BASE + N (Mechanical 4 = 16908292)
+PASTE_CODES = (16973832, 16973833)      # Top Paste, Bottom Paste — только для трафарета
+
+GERBER_PROD_CFG = (
+    "AddToAllLayerClasses.Set= |AddToAllPlots.Set=SerializeLayerHash.Version~2,ClassName~TPlotLayerStateArray|"
+    "CentrePlots=False|DrillDrawingSymbol=GraphicsSymbol|DrillDrawingSymbolSize=500000|EmbeddedApertures=True|"
+    "FilmBorderSize=10000000|FilmXSize=200000000|FilmYSize=160000000|FlashAllFills=False|FlashPadShapes=True|"
+    "G54OnApertureChange=False|GenerateDRCRulesFile=False|GenerateReliefShapes=True|GenerateReports=True|"
+    "GerberUnit=Metric|IncludeUnconnectedMidLayerPads=True|LayerClassesMirror.Set= |LayerClassesPlot.Set= |"
+    "LeadingAndTrailingZeroesMode=SuppressLeadingZeroes|MaxApertureSize=2500000|MergePadAndRegion=False|"
+    "MinusApertureTolerance=50|Mirror.Set=SerializeLayerHash.Version~2,ClassName~TPlotLayerStateArray|"
+    "MirrorDrillDrawingPlots=False|MirrorDrillGuidePlots=False|NoRegularPolygons=False|NumberOfDecimals=4|"
+    "OptimizeChangeLocationCommands=True|OriginPosition=Relative|OutputFormat=Different|Panelize=False|"
+    "Plot.Set=SerializeLayerHash.Version~2,ClassName~TPlotLayerStateArray,{plot}|PlotBoardProfile=True|"
+    "PlotBoardProfileFileName= |PlotPositivePlaneLayers=False|PlotUsedDrillDrawingLayerPairs=False|"
+    "PlotUsedDrillGuideLayerPairs=False|PlusApertureTolerance=50|Record=GerberView|SoftwareArcs=False|"
+    "Sorted=False|DocumentPath={pcb}"
+)
+
+DRILL_PROD_CFG = (
+    "BoardEdgeRoutToolDia=2000000|GenerateBoardEdgeRout=False|GenerateDrilledSlotsG85=True|"
+    "GenerateEIADrillFile=False|GenerateSeparatePlatedNonPlatedFiles=False|GenerateSeparateViaTypeFiles=False|"
+    "GenerateToolsByDrillSymbols=False|NumberOfDecimals=4|NumberOfUnits=4|OptimizeChangeLocationCommands=True|"
+    "OriginPosition=Relative|Record=DrillView|Units=Metric|ZeroesMode=SuppressTrailingZeroes|DocumentPath={pcb}"
+)
+
+# Mechanical-слои, которые выгружаются всегда: 1 и 4 — где бывает контур (у части плат BRT он на
+# Mechanical 1, а Резониту нужен на Mechanical 4: gerber_prod переименует файл), 3 — внутренние вырезы.
+PROD_MECH = (1, 3, 4)
+
+
+def prod_plot_codes(stack, paste=False):
+    """Коды слоёв для Gerber производства: медь из стека платы, шелкография, маска, Mechanical 1/3/4,
+    по желанию паста."""
+    copper = [l["id"] for l in stack.get("layers", []) if l["kind"] == "copper"]
+    if not copper:
+        copper = [LAYER_CODES["top_layer"], LAYER_CODES["bottom_layer"]]
+    codes = copper + [LAYER_CODES[k] for k in ("top_overlay", "bottom_overlay", "top_solder", "bottom_solder")]
+    codes += [MECH_BASE + n for n in PROD_MECH]
+    if paste:
+        codes += list(PASTE_CODES)
+    return codes
+
 
 def make_outjob(path, pcb_path, out_dir, copper=False, gerber=True, step=True):
     """OutJob с выгрузками Gerber и/или STEP в папку out_dir."""
@@ -58,12 +106,25 @@ def make_outjob(path, pcb_path, out_dir, copper=False, gerber=True, step=True):
     if copper:
         layers += ["top_layer", "bottom_layer"]
     plot = ",".join("%d~1" % LAYER_CODES[k] for k in layers)
-    pcb_name = os.path.basename(pcb_path)
     outputs = []
     if gerber:
         outputs.append(("Gerber", "Gerber Files", "Fabrication", GERBER_CFG.format(plot=plot, pcb=pcb_path)))
     if step:
         outputs.append(("ExportSTEP", "STEP", "Export", STEP_CFG.format(pcb=pcb_path)))
+    write_outjob(path, pcb_path, out_dir, outputs)
+
+
+def make_prod_outjob(path, pcb_path, out_dir, codes):
+    """OutJob для производства: Gerber (слои codes) + программа сверления (NC Drill), обе в out_dir."""
+    plot = ",".join("%d~1" % c for c in codes)
+    write_outjob(path, pcb_path, out_dir, [
+        ("Gerber", "Gerber Files", "Fabrication", GERBER_PROD_CFG.format(plot=plot, pcb=pcb_path)),
+        ("NC Drill", "NC Drill Files", "Fabrication", DRILL_PROD_CFG.format(pcb=pcb_path))])
+
+
+def write_outjob(path, pcb_path, out_dir, outputs):
+    """Файл OutJob: outputs — [(тип, имя, категория, строка настроек)], все в одну папку out_dir."""
+    pcb_name = os.path.basename(pcb_path)
     lines = [
         "[OutputJobFile]", "Version=1.0", "Caption=", "Description=",
         "[OutputGroup1]", "Name=" + os.path.basename(path), "Description=",
@@ -97,7 +158,8 @@ def _pas_str(s):
 def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step, libs=(), quit_after=True):
     """Скрипт DelphiScript + проект скрипта .PrjScr. Пути вшиваются в текст.
     Порядок: Gerber с исходной платы -> обновление компонентов из библиотек (в памяти)
-    -> STEP. Так шелкография остаётся как на реальной плате, а 3D-модели берутся свежие."""
+    -> STEP. Так шелкография остаётся как на реальной плате, а 3D-модели берутся свежие.
+    outjob_step=None — только первый OutJob (Gerber для производства)."""
     # Имя процедуры не должно совпадать со словами Delphi (Export, Program и т.п.):
     # иначе парсер AD25 выдаёт "Program name expected". Журнал передаётся в Log параметром.
     pas = r"""Procedure Log(SL : TStringList; Msg : String);
@@ -197,7 +259,7 @@ Begin
 %(libs)s
     End;
     If PcbDoc <> Nil Then Client.ShowDocument(PcbDoc);
-    RunOutJob(SL, %(job_s)s);
+    %(job_s_call)s
   Except
     Log(SL, 'ERROR exception');
   End;
@@ -209,7 +271,9 @@ Begin
   %(quit)s
 End;
 """ % {"log": _pas_str(log_path), "prj": _pas_str(project), "pcb": _pas_str(pcb_path),
-       "job_g": _pas_str(outjob_gerber), "job_s": _pas_str(outjob_step),
+       "job_g": _pas_str(outjob_gerber),
+       # без второго OutJob (выгрузка для производства) — только первый
+       "job_s_call": "RunOutJob(SL, %s);" % _pas_str(outjob_step) if outjob_step else "",
        "medium": _pas_str(MEDIUM), "detail": 5,
        "libs": "\n".join("      UpdateFromLib(SL, PcbDoc, Board, %s);" % _pas_str(l) for l in libs),
        "quit": "ResetParameters; RunProcess('Client:QuitFromEDAClient');" if quit_after else ""}
@@ -439,7 +503,7 @@ def pcb_stack(pcb_path):
         else:
             core += t
             copper += kind == "copper"
-        stack.append({"name": rec.get("NAME", "?"), "kind": kind, "mm": t,
+        stack.append({"name": rec.get("NAME", "?"), "kind": kind, "mm": t, "id": ids[k],
                       "material": rec.get("DIELMATERIAL", "").strip()})
     # Altium строит тело платы в STEP вместе с маской: BrakeLight_2026 — 1.20 + 0.50 = 1.70 мм в STEP
     return {"core_mm": core, "mask_mm": mask, "total_mm": core + mask, "copper_layers": copper,
@@ -551,6 +615,40 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     tmp_prj = os.path.join(work_dir, "pcb_step_plus_tmp.PrjPcb")
     make_temp_project(tmp_prj, pcb_path, [job_g, job_s], libs)
     prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job_g, job_s, libs)
+    txt = _run_altium(x2_exe, prj, log_path, timeout, log)
+    steps = glob.glob(os.path.join(out_dir, "**", "*.step"), recursive=True) + \
+        glob.glob(os.path.join(out_dir, "**", "*.stp"), recursive=True)
+    if not steps:
+        raise RuntimeError("Altium не создал STEP. Журнал:\n" + txt)
+    gerber_dir = os.path.dirname(next(iter(glob.glob(os.path.join(out_dir, "**", "*.GTO"), recursive=True)
+                                         + glob.glob(os.path.join(out_dir, "**", "*.GBO"), recursive=True)), steps[0]))
+    return steps[0], gerber_dir
+
+
+def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=print):
+    """Gerber и сверловка для производства (слои codes — prod_plot_codes). Плата не меняется.
+    Возвращает папку, куда Altium положил файлы (внутри work_dir): Gerber — в подпапке Gerber,
+    сверловка — в подпапке NC Drill."""
+    project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
+    out_dir = os.path.join(work_dir, "out")
+    os.makedirs(out_dir, exist_ok=True)
+    log_path = os.path.join(work_dir, "altium_log.txt")
+    job = os.path.join(work_dir, "pcb_step_plus_production.OutJob")
+    make_prod_outjob(job, pcb_path, out_dir, codes)
+    tmp_prj = os.path.join(work_dir, "pcb_step_plus_tmp.PrjPcb")
+    make_temp_project(tmp_prj, pcb_path, [job])
+    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job, None)
+    txt = _run_altium(x2_exe, prj, log_path, timeout, log)
+    gtl = glob.glob(os.path.join(out_dir, "**", "*.GTL"), recursive=True) + \
+        glob.glob(os.path.join(out_dir, "**", "*.GBL"), recursive=True)
+    if not gtl:
+        raise RuntimeError("Altium не создал Gerber. Журнал:\n" + txt)
+    return out_dir
+
+
+def _run_altium(x2_exe, prj, log_path, timeout, log):
+    """Запустить скрипт в Altium и дождаться конца (журнал со словом finish и закрытый Altium).
+    Нажимает известные окна Altium; окно ошибки скрипта и таймаут — исключение. Возвращает журнал."""
     arg = '-RScriptingSystem:RunScript(ProjectName="%s"|ProcName="pcb_step_plus.pas>RunExport")' % prj
     log("Запуск Altium: " + x2_exe)
     proc = subprocess.Popen('"%s" %s' % (x2_exe, arg))
@@ -593,10 +691,4 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
         txt = final
     if "ERROR" in txt or "finish" not in txt:
         raise RuntimeError("Altium сообщил об ошибке:\n" + txt)
-    steps = glob.glob(os.path.join(out_dir, "**", "*.step"), recursive=True) + \
-        glob.glob(os.path.join(out_dir, "**", "*.stp"), recursive=True)
-    if not steps:
-        raise RuntimeError("Altium не создал STEP. Журнал:\n" + txt)
-    gerber_dir = os.path.dirname(next(iter(glob.glob(os.path.join(out_dir, "**", "*.GTO"), recursive=True)
-                                         + glob.glob(os.path.join(out_dir, "**", "*.GBO"), recursive=True)), steps[0]))
-    return steps[0], gerber_dir
+    return txt

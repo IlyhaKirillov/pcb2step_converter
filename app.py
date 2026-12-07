@@ -26,7 +26,7 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 AS_ALTIUM = "Как в Altium"
@@ -63,7 +63,9 @@ HELP = {
               "с AD 23 и AD 24 может не сработать — тогда пришлите журнал.",
     "out": "Куда сохранить результат. Если поле пустое — каждая плата в папку своего проекта.\n\n"
            "К имени файла дописывается формат: ПЛАТА_214.step, ПЛАТА_242.step, ПЛАТА.prt.\n"
-           "Если такой файл уже есть, программа спросит, заменить ли его.",
+           "Если такой файл уже есть, программа спросит, заменить ли его.\n\n"
+           "Раздел Gerber: у каждой платы своя папка ПЛАТА_Gerber — в указанной папке или, если поле "
+           "пустое, в папке проекта в Production.",
     "lib": "Библиотека посадочных мест BRT (обычно BRT_Components.PcbLib).\n\n"
            "Перед выгрузкой из неё подтягиваются актуальные 3D-модели компонентов — "
            "иначе вместо некоторых моделей могут оказаться серые коробки.\n\n"
@@ -92,12 +94,76 @@ HELP = {
                "импорт не нужен. Нужен сервер лицензий NX: отключите сторонние VPN и подключитесь только "
                "через BRT VPN. Конвертация занимает несколько минут.\n\n"
                "Можно отметить несколько форматов сразу.",
+    "gerber_files": "Что выгружается для производства (настройки — как в заказе плат BRT в Резоните, "
+                    "Production-February-2026, и по инструкции Резонита):\n"
+                    "- медь всех слоёв из стека (.GTL, .G1, .G2…, .GBL);\n"
+                    "- паяльная маска (.GTS, .GBS) и маркировка (.GTO, .GBO);\n"
+                    "- контур (.GM4), вырезы на Mechanical 3 (.GM3), профиль платы (.GM);\n"
+                    "- программа сверления (.TXT) и отчёты (.EXTREP, .DRR).\n"
+                    "Миллиметры, формат 4:4, встроенные апертуры, без зеркала.\n\n"
+                    "Слои пасты нужны только для трафарета — Резонит советует согласовать это с ним, "
+                    "обычно трафарет делают по слоям меди.\n\n"
+                    "Результат: папка <плата>_Gerber с файлами, архив <плата>_gerber.zip (его загружать на сайт) и "
+                    "<плата>_паспорт.txt — размер, слои, толщина, отверстия для формы заказа. "
+                    "Отдельные платы и готовые панели выгружаются одинаково.",
+    "gerber_outline": "Резонит ждёт контур платы на слое Mechanical 4, внутренние вырезы — на Mechanical 3.\n\n"
+                      "Программа выгружает Mechanical 1, 3 и 4 и смотрит, где нарисован контур. "
+                      "Если Mechanical 4 пуст, а на Mechanical 1 есть контур, файл Mechanical 1 отдаётся как "
+                      "Mechanical 4 (.GM4). Проект в Altium при этом не меняется.\n\n"
+                      "Если контура нет ни там, ни там, в паспорте и журнале будет предупреждение.",
+    "gerber_rules": "Правила Резонита, две вкладки:\n"
+                    "- выгрузка Gerber из Altium Designer — для тех, кто выгружает вручную или проверяет результат;\n"
+                    "- требования к комплектам плат (несколько плат в одной заготовке): размер, зазоры, "
+                    "перемычки, число плат.\n"
+                    "На каждой вкладке — ссылка на страницу сайта.",
     "models": "Перед выгрузкой обновить 3D-модели компонентов из библиотеки "
               "(как Tools » Update From PCB Libraries в Altium). Плата в Altium не меняется.\n"
               "Для этого нужно указать библиотеку 3D-моделей.\n\n"
               "Снимите галочку, если нужны модели компонентов такими, какие используются в проекте, "
               "без обновления. Тогда библиотеку можно не указывать.",
 }
+
+
+REZONIT_URL = ("https://www.rezonit.ru/directory/v-pomoshch-konstruktoru/instrukcii-po-eksportu-gerber-dannyh/"
+               "eksport-iz-sapr-altium-designer/")
+# Пересказ инструкции Резонита «Экспорт из Altium Designer» (страница REZONIT_URL, прочитана 2026-12-07)
+REZONIT_RULES = (
+    ("Контур платы", "Контур — на слое Mechanical 4, внутренние вырезы в плате — на Mechanical 3. "
+                     "Если у платы контур на Mechanical 1, программа отдаёт его как Mechanical 4."),
+    ("Единицы и формат (вкладка General)", "Миллиметры, формат 4:4 или 4:5 (дюймы — 2:4 или 2:5). "
+                                           "Меньше 4 знаков после запятой — могут уменьшиться зазоры."),
+    ("Слои (вкладка Layers)", "Медь всех слоёв (Top, Mid, Plane, Bottom), маска (Solder) и маркировка (Overlay) "
+                              "тех сторон, где они нужны, механические слои с контуром. Не нужны: Paste (для "
+                              "трафарета — согласовать с Резонитом), KeepOut, Pad Master. Колонки Mirror и Plot "
+                              "справа не отмечать. Include unconnected mid-layer pads — включить."),
+    ("Апертуры и Advanced", "Embedded apertures (RS274X) — включить. Остальное по умолчанию; если плата не "
+                            "помещается на плёнку — Position on Film: Center on film."),
+    ("Сверловка", "File » Fabrication Outputs » NC Drill Files: миллиметры, 4:4. Файл программы сверления — .TXT. "
+                  "Вкладка Drill Drawing не нужна (сверлят на станках с ЧПУ)."),
+    ("Что отправлять", "Gerber-файлы, .TXT и отчёты .EXTREP (о Gerber) и .DRR (о сверловке)."),
+    ("Материалы", "Библиотека материалов Резонита для Layer Stack Manager: Tools » Material Library » "
+                  "Load » Rezonit.xml (файл — на сайте Резонита)."),
+)
+REZONIT_KITS_URL = ("https://www.rezonit.ru/pcb/mnogosloynye-pechatnye-platy/urgent/"
+                    "?active_tab=other#trebovaniya_k_komplektam")
+# Требования Резонита к комплектам плат (несколько плат в одной заготовке, как панели PCB1–PCB4).
+# Со страницы REZONIT_KITS_URL («Срочные многослойные печатные платы», вкладка «Требования к комплектам»),
+# прочитана 2026-12-07; значения — как на сайте.
+REZONIT_KITS = (
+    ("Плат в комплекте", "не более 5"),
+    ("Размер комплекта", "не более 160.0 × 190.0 мм"),
+    ("Площадь комплекта", "не менее 0.3 дм²"),
+    ("Зазор между платами", "не менее 2.0 мм"),
+    ("Перемычки (mill tabs)", "не менее одной перемычки шириной 1.5 мм на каждой из сторон — для "
+                              "жёсткости комплекта"),
+    ("Материал и отделка", "толщина материала и фольги, цвет маски и маркировки, финишное покрытие — "
+                           "одинаковые для всех плат комплекта"),
+    ("Площадь трассировки", "отношение площади трассировки к площади платы у плат комплекта не должно "
+                            "отличаться больше чем в 2 раза"),
+    ("Форма и контур", "контур фрезеруется у комплектов в групповой заготовке независимо от площади; линия "
+                       "скрайбирования проходит только через весь комплект. Стандартная форма — прямоугольник: "
+                       "непрямоугольные комплекты, с вырезами или пазами по краю, круглые платы — с полями по 5 мм."),
+)
 
 
 class Tooltip:
@@ -216,24 +282,32 @@ class App(tk.Tk):
         except tk.TclError:
             pass                                             # без иконки программа тоже работает
         ui_style.apply_style(self, resource)
-        self.geometry("1180x800")
-        self.minsize(1000, 680)
+        self.geometry("1340x800")
+        self.minsize(1160, 680)
         self.opt = load_settings()
         last = load_last()
         self.q = queue.Queue()
         self.worker = None
-        self.jobs = []                       # [(проект, плата)] в порядке списка
+        self.mode = "step"                   # раздел: "step" или "gerber" (левая панель)
+        self.jobs = []                     # [(проект, плата)] в порядке списка
         self.pre_thick = {}                  # плата -> толщина по стеку слоёв (мм) или None
         self.stacks = {}                     # плата -> результат altium_export.pcb_stack
         self.colors = {}                     # job_key -> (название цвета, [r, g, b] 0..1 или None)
 
         ui_style.Header(self, resource("logo_header.png"), APP_TITLE,
-                        "Bauman Racing Team  ·  проект Altium → STEP одной деталью с шелкографией  ·  v"
+                        "Bauman Racing Team  ·  проект Altium → STEP-модель и Gerber для производства  ·  v"
                         + APP_VERSION).pack(fill="x")
         tk.Frame(self, height=4, bg=BRT["orange"]).pack(fill="x")      # оранжевая полоса под шапкой
 
-        body = ttk.Frame(self, padding=(16, 14, 16, 12))
-        body.pack(fill="both", expand=True)
+        # слева — разделы программы; список плат и стек общие, меняются настройки и кнопка
+        main = tk.Frame(self, bg=BRT["bg"])
+        main.pack(fill="both", expand=True)
+        self.nav = ui_style.NavBar(main, self.set_mode)
+        self.nav.pack(side="left", fill="y")
+        self.nav.add("step", "PCB → STEP", "3D-модель для CAD")
+        self.nav.add("gerber", "Gerber", "файлы для производства")
+        body = ttk.Frame(main, padding=(16, 14, 16, 12))
+        body.pack(side="left", fill="both", expand=True)
         body.columnconfigure(0, weight=1)
         body.columnconfigure(1, weight=0, minsize=420)
         body.rowconfigure(2, weight=1)
@@ -265,6 +339,7 @@ class App(tk.Tk):
             self.tree.column(col, width=w, minwidth=60, stretch=False, anchor="w")
         self.tree.tag_configure("bad", foreground=BRT["red"])
         self.tree.tag_configure("ok", foreground=BRT["green"])
+        self.tree.tag_configure("warn", foreground="#b35c00")
         self.tree.tag_configure("odd", background="#F5F9FD")
         self.tree.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
@@ -310,8 +385,13 @@ class App(tk.Tk):
         self.v_out = tk.StringVar(value=last.get("out", ""))
         ttk.Entry(frm, textvariable=self.v_out).grid(row=2, column=1, sticky="ew", **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
-        ttk.Label(frm, text="Пусто — каждая плата сохранится в папку своего проекта",
-                  style="Muted.TLabel").grid(row=3, column=1, columnspan=2, sticky="w", padx=6)
+        # текст зависит от раздела; в узком окне переносится, а не обрезается
+        self.lbl_out = ttk.Label(frm, style="Muted.TLabel", wraplength=300)
+        self.lbl_out.grid(row=3, column=1, columnspan=2, sticky="ew", padx=6)
+        # перенос по фактической ширине ячейки: при любом размере окна текст не уходит за край
+        self.lbl_out.bind("<Configure>",
+                          lambda e: self.lbl_out.configure(wraplength=max(e.width - 4, 100)))
+        self.settings_frm = frm
 
         # библиотека 3D-моделей: применяется последней (приоритет), библиотеки проекта — сами
         label_with_help(frm, 4, "Библиотека 3D-моделей:", HELP["lib"], pad)
@@ -376,6 +456,29 @@ class App(tk.Tk):
         self.v_open = tk.BooleanVar(value=last.get("open_folder", True))
         ttk.Checkbutton(opts, text="Открыть папку после выгрузки", variable=self.v_open,
                         style="Card.TCheckbutton").pack(side="left")
+        # строки 4–9 — только для STEP; строки раздела Gerber — с 10-й (показывается один набор)
+        self.step_rows = [w for w in frm.grid_slaves() if 4 <= int(w.grid_info()["row"]) <= 9]
+
+        # ---- настройки раздела Gerber ----
+        label_with_help(frm, 10, "Состав:", HELP["gerber_files"], pad)
+        grow = ttk.Frame(frm, style="Card.TFrame")
+        grow.grid(row=10, column=1, columnspan=2, sticky="w", **pad)
+        self.v_paste = tk.BooleanVar(value=last.get("gerber_paste", bool(self.opt.get("gerber_paste"))))
+        ttk.Checkbutton(grow, text="Слои пасты (для трафарета)", variable=self.v_paste,
+                        style="Card.TCheckbutton").pack(side="left", padx=(0, 18))
+        ttk.Checkbutton(grow, text="Открыть папку после выгрузки", variable=self.v_open,
+                        style="Card.TCheckbutton").pack(side="left")
+        label_with_help(frm, 11, "Контур платы:", HELP["gerber_outline"], pad)
+        ttk.Label(frm, style="Card.TLabel",
+                  text="Mechanical 4; если он пуст — Mechanical 1 (выдаётся как Mechanical 4)"
+                  ).grid(row=11, column=1, columnspan=2, sticky="w", **pad)
+        label_with_help(frm, 12, "Производство:", HELP["gerber_rules"], pad)
+        rrow = ttk.Frame(frm, style="Card.TFrame")
+        rrow.grid(row=12, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Button(rrow, text="Правила Резонита…", command=self.rezonit_rules).pack(side="left")
+        ttk.Label(rrow, text="выгрузка из Altium и требования к комплектам плат",
+                  style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        self.gerber_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) >= 10]
 
         # ---- кнопка, прогресс и журнал ----
         act = ttk.Frame(body)
@@ -409,6 +512,7 @@ class App(tk.Tk):
         x2 = self.altium_path()
         self.log("Altium: " + x2 + ("" if os.path.isfile(x2) else
                                     " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
+        self.set_mode(last.get("mode") if last.get("mode") in ("step", "gerber") else "step")
         self.after(200, self.poll)
 
     # ---------- версия Altium Designer ----------
@@ -494,10 +598,93 @@ class App(tk.Tk):
             self.log("Altium: %s (%s)" % (path, text))
 
     def update_prt_hint(self):
-        if self.v_fmt["prt"].get():
+        if self.v_fmt["prt"].get() and self.mode == "step":
             self.lbl_prt.grid()
         else:
             self.lbl_prt.grid_remove()
+
+    # ---------- разделы: PCB → STEP и Gerber ----------
+    def set_mode(self, mode):
+        """Показать настройки и кнопку раздела. Список плат, стек и журнал общие."""
+        if self.busy():
+            self.nav.select(self.mode)                   # во время выгрузки раздел не меняем
+            return
+        self.mode = mode
+        self.nav.select(mode)
+        show, hide = (self.step_rows, self.gerber_rows) if mode == "step" else (self.gerber_rows, self.step_rows)
+        for w in hide:
+            w.grid_remove()
+        for w in show:
+            w.grid()
+        self.update_prt_hint()
+        # проверка толщины есть только в разделе STEP — перекрасить строки и стек
+        for i, iid in enumerate(self.tree.get_children()):
+            tags = [t for t in self.tree.item(iid, "tags") if t in ("ok", "warn")]
+            if not tags:
+                self.set_row(i)
+        self.on_select()
+        if mode == "step":
+            self.btn.configure(text="Выгрузить в STEP")
+            self.lbl_out.configure(text="Пусто — каждая плата сохранится в папку своего проекта")
+        else:
+            self.btn.configure(text="Выгрузить Gerber")
+            # коротко, чтобы влезло в одну строку; про указанную папку — в подсказке «?»
+            self.lbl_out.configure(text="Пусто — в папку проекта, в Production\\<плата>_Gerber")
+
+    def rezonit_rules(self):
+        """Окно с правилами выгрузки Gerber из Altium по инструкции Резонита (своими словами) и ссылкой."""
+        dlg = tk.Toplevel(self)
+        dlg.title("Правила выгрузки Gerber — Резонит")
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        dlg.configure(bg=BRT["card"])
+        body = ttk.Frame(dlg, padding=(22, 18), style="Card.TFrame")
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Производство плат в Резоните", style="CardTitle.TLabel",
+                  font=(ui_style.FONT, 13, "bold")).pack(anchor="w", pady=(0, 8))
+        import webbrowser
+        F = ui_style.FONT
+        tabs = ttk.Notebook(body, style="Card.TNotebook")
+        tabs.pack(fill="both", expand=True)
+
+        # вкладка 1: выгрузка из Altium
+        t1 = ttk.Frame(tabs, padding=(14, 10), style="Card.TFrame")
+        tabs.add(t1, text="  Выгрузка из Altium  ")
+        ttk.Label(t1, style="Muted.TLabel", wraplength=640, justify="left",
+                  text="Кратко по инструкции на сайте Резонита. Кнопка «Выгрузить Gerber» делает всё это сама; "
+                       "правила нужны, если выгружаете вручную (File » Fabrication Outputs).").pack(anchor="w")
+        for head, text in REZONIT_RULES:
+            tk.Frame(t1, height=1, bg=BRT["line"]).pack(fill="x", pady=6)
+            ttk.Label(t1, text=head, style="Card.TLabel", font=(F, 10, "bold")).pack(anchor="w")
+            tk.Label(t1, text=text, bg=BRT["card"], fg=BRT["text"], justify="left", anchor="w",
+                     wraplength=640, font=(F, 9)).pack(anchor="w")
+        ttk.Button(t1, text="Открыть инструкцию на сайте",
+                   command=lambda: webbrowser.open(REZONIT_URL)).pack(anchor="w", pady=(12, 0))
+
+        # вкладка 2: требования к комплектам (панелям из нескольких плат)
+        t2 = ttk.Frame(tabs, padding=(14, 10), style="Card.TFrame")
+        tabs.add(t2, text="  Комплекты плат  ")
+        ttk.Label(t2, style="Muted.TLabel", wraplength=640, justify="left",
+                  text="Если несколько плат собраны в одну заготовку (панель, как PCB1–PCB4 в заказе февраля 2026). "
+                       "Требования со страницы срочных многослойных плат Резонита.").pack(anchor="w", pady=(0, 6))
+        grid = ttk.Frame(t2, style="Card.TFrame")
+        grid.pack(fill="x")
+        grid.columnconfigure(1, weight=1)
+        for r, (head, text) in enumerate(REZONIT_KITS):
+            bg = "#F5F9FD" if r % 2 else BRT["card"]      # чередование строк, как в списке плат
+            tk.Label(grid, text=head, bg=bg, fg=BRT["text"], font=(F, 9, "bold"), anchor="nw", justify="left",
+                     padx=8, pady=6).grid(row=r, column=0, sticky="nsew")
+            tk.Label(grid, text=text, bg=bg, fg=BRT["text"], font=(F, 9), anchor="nw", justify="left",
+                     wraplength=440, padx=8, pady=6).grid(row=r, column=1, sticky="nsew")
+        ttk.Button(t2, text="Открыть требования на сайте",
+                   command=lambda: webbrowser.open(REZONIT_KITS_URL)).pack(anchor="w", pady=(12, 0))
+
+        ttk.Button(body, text="OK", style="Blue.TButton", width=10, command=dlg.destroy).pack(anchor="e",
+                                                                                          pady=(14, 0))
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.bind("<Return>", lambda e: dlg.destroy())
+        dlg.grab_set()
+        dlg.focus_set()
 
     # ---------- цвет платы ----------
     @staticmethod
@@ -782,6 +969,9 @@ class App(tk.Tk):
         out_user = self.v_out.get().strip()
         opt = dict(self.opt)
         opt["altium_exe"] = x2
+        if self.mode == "gerber":
+            self.start_gerber(jobs, out_user, opt)
+            return
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
         if not opt["formats"]:
             messagebox.showerror(APP_TITLE, "Выберите хотя бы один формат")
@@ -839,27 +1029,59 @@ class App(tk.Tk):
         if opt["models_library"] and not os.path.exists(opt["models_library"]):
             messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
             return
-        save_last({"jobs": [list(j) for j in jobs], "out": out_user, "open_folder": self.v_open.get(),
-                   "board_color_name": self.board_color_name, "board_color_rgb": self.board_rgb,
-                   "job_colors": {self.job_key(*j): list(self.colors[self.job_key(*j)]) for j in jobs},
-                   "models_library": opt["models_library"], "update_models": opt["update_models"],
-                   "formats": [k for k in ("214", "242", "prt") if self.v_fmt[k].get()],
-                   "altium_choice": self.altium_choice, "altium_custom": self.altium_custom})
+        self.save_state(jobs, out_user, models_library=opt["models_library"], update_models=opt["update_models"],
+                        formats=[k for k in ("214", "242", "prt") if self.v_fmt[k].get()])
+        # прогресс: у каждой платы два шага — Altium и сборка
+        self.launch(jobs, 2, core.run_batch, out_user, opt)
 
+    def start_gerber(self, jobs, out_user, opt):
+        """Раздел Gerber: проверки и запуск выгрузки для производства."""
+        opt["gerber_paste"] = self.v_paste.get()
+        dirs = {}
+        for prj, pcb in jobs:
+            d = core.production_dir(prj, core.board_name(pcb), out_user or None)
+            dirs.setdefault(os.path.normcase(os.path.abspath(d)), []).append(d)
+        dup = [v[0] for v in dirs.values() if len(v) > 1]
+        if dup:
+            messagebox.showerror(APP_TITLE, "У нескольких плат совпадёт папка результата:\n%s\n\n"
+                                 "Уберите лишнюю плату или оставьте поле «Папка для выгрузки» пустым — "
+                                 "тогда каждая плата сохранится в папку своего проекта." % "\n".join(dup))
+            return
+        exist = [v[0] for v in dirs.values() if os.path.isdir(v[0]) and os.listdir(v[0])]
+        if exist and not messagebox.askyesno(
+                APP_TITLE, "Папки уже есть:\n%s\n\nФайлы Gerber этих плат будут заменены "
+                "(другие файлы в папках не трогаются). Продолжить?" % "\n".join(exist),
+                icon="warning", default="no"):
+            return
+        self.save_state(jobs, out_user, gerber_paste=opt["gerber_paste"])
+        self.launch(jobs, 1, core.run_production_batch, out_user, opt)
+
+    def save_state(self, jobs, out_user, **extra):
+        """Запомнить список плат и настройки в last.json (дополняя то, что там уже есть)."""
+        d = load_last()
+        d.update({"jobs": [list(j) for j in jobs], "out": out_user, "open_folder": self.v_open.get(),
+                  "mode": self.mode,
+                  "board_color_name": self.board_color_name, "board_color_rgb": self.board_rgb,
+                  "job_colors": {self.job_key(*j): list(self.colors[self.job_key(*j)]) for j in jobs},
+                  "altium_choice": self.altium_choice, "altium_custom": self.altium_custom})
+        d.update(extra)
+        save_last(d)
+
+    def launch(self, jobs, steps_per_job, batch, out_user, opt):
+        """Запустить batch (core.run_batch или core.run_production_batch) в отдельном потоке."""
         self.run_jobs = jobs
+        self.run_mode = self.mode
         for i in range(len(jobs)):
             self.set_row(i, status="ждёт")
         self.set_busy(True)
-        # прогресс: у каждой платы два шага — Altium и сборка
-        self.bar.configure(mode="determinate", maximum=2 * len(jobs), value=0)
+        self.bar.configure(mode="determinate", maximum=steps_per_job * len(jobs), value=0)
         self.log("-" * 60)
-        self.log("Плат в очереди: %d" % len(jobs))
+        self.log("Плат в очереди: %d (%s)" % (len(jobs), "Gerber" if self.mode == "gerber" else "STEP"))
 
         def work():
             try:
-                res = core.run_batch(jobs, out_user or None, opt,
-                                     core.Logger(lambda m: self.q.put(("log", m))),
-                                     status=lambda i, st, info=None: self.q.put(("status", (i, st, info))))
+                res = batch(jobs, out_user or None, opt, core.Logger(lambda m: self.q.put(("log", m))),
+                            status=lambda i, st, info=None: self.q.put(("status", (i, st, info))))
                 self.q.put(("done", res))
             except Exception as e:
                 self.q.put(("log", traceback.format_exc()))
@@ -873,11 +1095,16 @@ class App(tk.Tk):
         # цвет во время выгрузки не меняем: очередь уже ушла с прежними цветами
         for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear, self.cb_color, self.btn_color):
             b.state(st)
+        self.nav.configure(cursor="watch" if busy else "")
 
     def busy(self):
         return self.worker is not None and self.worker.is_alive()
 
     def thickness_bad(self, th):
+        # в разделе Gerber толщину не проверяем: её задают при заказе, а у панелей стек часто
+        # оставлен по умолчанию — красный цвет там только мешал бы
+        if self.mode == "gerber":
+            return False
         t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
         return not (t_min - 1e-6 <= th <= t_max + 1e-6)
 
@@ -886,6 +1113,10 @@ class App(tk.Tk):
             self.set_row(i, status="Altium…")
         elif state == "build":
             self.set_row(i, status="сборка STEP…")
+            self.bar.step(1)
+        elif state == "done" and "zip" in info:          # Gerber: есть замечания — оранжевым
+            self.set_row(i, status="проверьте" if info["warnings"] else "готово",
+                         tag="warn" if info["warnings"] else "ok")
             self.bar.step(1)
         elif state == "done":
             th = info["thickness_mm"]
@@ -906,11 +1137,12 @@ class App(tk.Tk):
             # открыть каждую папку с результатами один раз
             opened = set()
             for r in results:
-                if r and r.get("paths"):
-                    d = os.path.normcase(os.path.dirname(os.path.abspath(r["paths"][0])))
+                first = r and (r.get("zip") or (r.get("paths") or [None])[0])
+                if first:
+                    d = os.path.normcase(os.path.dirname(os.path.abspath(first)))
                     if d not in opened:
                         opened.add(d)
-                        subprocess.Popen(["explorer", "/select,", os.path.normpath(r["paths"][0])])
+                        subprocess.Popen(["explorer", "/select,", os.path.normpath(first)])
         self.result_dialog(results)
 
     def result_dialog(self, results):
@@ -936,6 +1168,17 @@ class App(tk.Tk):
             if "error" in r:
                 tk.Label(body, fg=BRT["red"], bg=BRT["card"], justify="left", wraplength=540, anchor="w",
                          font=(F, 9), text="Ошибка: " + r["error"]).pack(anchor="w")
+                continue
+            if "zip" in r:                               # Gerber: архив, главное из паспорта, замечания
+                ttk.Label(body, text=r["zip"], wraplength=540, style="Muted.TLabel").pack(anchor="w")
+                pas = dict(r["passport"])
+                tk.Label(body, bg=BRT["card"], fg=BRT["text"], justify="left", anchor="w", font=(F, 9),
+                         text="%s, слоёв меди %s, отверстий %s, минимальное %s\nКонтур: %s"
+                              % (pas["Размер по контуру"], pas["Слоёв меди"], pas["Отверстий"].split(" ")[0],
+                                 pas["Минимальное отверстие"], pas["Контур"])).pack(anchor="w", pady=(2, 0))
+                for w in r["warnings"]:
+                    tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
+                             font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
                 continue
             ttk.Label(body, text="\n".join(r["paths"]), wraplength=540, style="Muted.TLabel").pack(anchor="w")
             th = r["thickness_mm"]
@@ -973,6 +1216,10 @@ def main():
         ap.add_argument("--lib", help="библиотека 3D-моделей .PcbLib (приоритетная)")
         ap.add_argument("--no-models", action="store_true", help="не обновлять 3D-модели из библиотек")
         ap.add_argument("--formats", help="через запятую: 214,242,prt (по умолчанию из settings.json)")
+        ap.add_argument("--gerber", action="store_true",
+                        help="Gerber и сверловка для производства вместо STEP (папка: --out\\плата_Gerber "
+                             "или <проект>\\Production\\плата_Gerber)")
+        ap.add_argument("--paste", action="store_true", help="с --gerber: добавить слои пасты")
         a = ap.parse_args()
         opt["copper"] = a.copper or opt["copper"]
         if a.formats:
@@ -987,17 +1234,23 @@ def main():
             ap.error("--pcb нужно указать для каждого --project или не указывать вовсе")
         jobs = [(prj, a.pcb[k] if a.pcb else altium_export.default_pcb(prj)) for k, prj in enumerate(a.project)]
         log_dir = a.out or os.path.dirname(os.path.abspath(a.project[0]))
+        os.makedirs(log_dir, exist_ok=True)
+        opt["gerber_paste"] = a.paste or opt.get("gerber_paste", False)
         with open(os.path.join(log_dir, "pcb_step_plus.log"), "w", encoding="utf-8") as lf:
             def sink(m):
                 lf.write(m + "\n")
                 lf.flush()
             try:
-                res = core.run_batch(jobs, a.out, opt, core.Logger(sink))
+                if a.gerber:
+                    res = core.run_production_batch(jobs, a.out, opt, core.Logger(sink))
+                else:
+                    res = core.run_batch(jobs, a.out, opt, core.Logger(sink))
             except Exception:
                 lf.write(traceback.format_exc())
                 sys.exit(1)
             for (prj, pcb), r in zip(jobs, res):
-                lf.write("ИТОГ %s: %s\n" % (core.board_name(pcb), r.get("error") or ", ".join(r["paths"])))
+                done = r.get("zip") or ", ".join(r.get("paths", []))
+                lf.write("ИТОГ %s: %s\n" % (core.board_name(pcb), r.get("error") or done))
             if any("error" in r for r in res):
                 sys.exit(1)
         return
