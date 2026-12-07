@@ -166,10 +166,12 @@ def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step,
     asm_path — записать туда площадки и габариты компонентов (DumpAssembly) для раздела Assembly."""
     # Имя процедуры не должно совпадать со словами Delphi (Export, Program и т.п.):
     # иначе парсер AD25 выдаёт "Program name expected". Журнал передаётся в Log параметром.
+    # Журнал — каждый шаг в новый файл <log>_<число строк>.txt: если Python (или антивирус) держит
+    # прошлый файл открытым, SaveToFile в тот же файл упал бы с «Cannot create file» (см. README, 6).
     pas = r"""Procedure Log(SL : TStringList; Msg : String);
 Begin
   SL.Add(DateTimeToStr(Now) + '  ' + Msg);
-  SL.SaveToFile(%(log)s);
+  SL.SaveToFile(%(log)s + IntToStr(SL.Count) + '.txt');
 End;
 
 Procedure RunOutJob(SL : TStringList; JobPath : String);
@@ -741,10 +743,20 @@ def handle_dialogs(seen, log):
     return None
 
 
+def _latest_log(base):
+    """Последний файл журнала скрипта: Altium пишет каждый шаг в новый файл <base><N>.txt
+    (N — число строк журнала), поэтому полный журнал — в файле с самым большим N. Нет файлов — None."""
+    best, best_n = None, -1
+    for p in glob.glob(glob.escape(base) + "*.txt"):
+        n = os.path.basename(p)[len(os.path.basename(base)):-4]
+        if n.isdigit() and int(n) > best_n:
+            best, best_n = p, int(n)
+    return best
+
+
 def _read_log(path, tries=1):
-    """Прочитать журнал скрипта. Altium перезаписывает его целиком после каждого шага
-    (SaveToFile) и на это время держит файл занятым -> PermissionError. Возвращает None,
-    если файла нет или он занят все tries попыток (с паузой 0.5 с)."""
+    """Прочитать файл журнала скрипта. Пока Altium его пишет (SaveToFile), файл занят ->
+    PermissionError. Возвращает None, если файла нет или он занят все tries попыток (с паузой 0.5 с)."""
     for i in range(tries):
         try:
             with open(path, "rb") as f:
@@ -764,8 +776,8 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
     out_dir = os.path.join(work_dir, "out")
     os.makedirs(out_dir, exist_ok=True)
-    log_path = os.path.join(work_dir, "altium_log.txt")
-    job_g = os.path.join(work_dir, "pcb_step_plus_gerber.OutJob")
+    log_path = os.path.join(work_dir, "altium_log_")      # начало имён файлов журнала (_latest_log)
+    job_g =os.path.join(work_dir, "pcb_step_plus_gerber.OutJob")
     job_s = os.path.join(work_dir, "pcb_step_plus_step.OutJob")
     make_outjob(job_g, pcb_path, out_dir, copper, gerber=True, step=False)
     make_outjob(job_s, pcb_path, out_dir, copper, gerber=False, step=True)
@@ -795,7 +807,7 @@ def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=
     project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
     out_dir = os.path.join(work_dir, "out")
     os.makedirs(out_dir, exist_ok=True)
-    log_path = os.path.join(work_dir, "altium_log.txt")
+    log_path = os.path.join(work_dir, "altium_log_")      # начало имён файлов журнала (_latest_log)
     job = os.path.join(work_dir, "pcb_step_plus_production.OutJob")
     make_prod_outjob(job, pcb_path, out_dir, codes)
     jobs = [job]
@@ -846,14 +858,15 @@ def _run_altium(x2_exe, prj, log_path, timeout, log):
         if err:
             raise RuntimeError("Altium показал ошибку и остановился:\n%s\n\n"
                                "Нажмите OK в окне Altium и закройте его без сохранения." % err)
-        # журнал открываем, только когда он изменился: реже совпадаем с записью из Altium
+        # журнал открываем, только когда появился новый файл: Altium в него больше не пишет
+        cur = _latest_log(log_path)
         try:
-            st = os.stat(log_path)
-            stamp = (st.st_size, st.st_mtime_ns)
+            st = os.stat(cur) if cur else None
+            stamp = (cur, st.st_size, st.st_mtime_ns) if st else None
         except OSError:
             stamp = None
         if stamp and stamp != log_stamp:
-            new = _read_log(log_path)
+            new = _read_log(cur)
             if new is not None:             # занят — прочитаем через секунду
                 txt, log_stamp = new, stamp
         if "finish" in txt and proc.poll() is not None:
@@ -864,7 +877,8 @@ def _run_altium(x2_exe, prj, log_path, timeout, log):
         # частая причина — окно Altium, которое ждёт ответа (например, у другой версии AD)
         raise TimeoutError("Altium не закончил выгрузку за %d с" % timeout +
                            ("\n\nОкна Altium за это время:\n" + "\n".join(dialogs[-5:]) if dialogs else ""))
-    final = _read_log(log_path, tries=10)
+    last = _latest_log(log_path)
+    final = _read_log(last, tries=10) if last else None
     if final is not None:
         txt = final
     if "ERROR" in txt or "finish" not in txt:
