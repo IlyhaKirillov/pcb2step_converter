@@ -307,11 +307,11 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
     results = [None] * len(jobs)
     pool = ThreadPoolExecutor(max_workers=1)     # одна сборка за раз: OCP грузит процессор и память
 
-    def build_job(i, project, board, step, gdir, work, blog):
+    def build_job(i, project, board, step, gdir, work, blog, jopt):
         status(i, "build")
         try:
             out_dir = out or os.path.dirname(project)
-            results[i] = build_formats(step, gdir, out_dir, board, opt, blog, work)
+            results[i] = build_formats(step, gdir, out_dir, board, jopt, blog, work)
             status(i, "done", results[i])
         except Exception as e:
             blog(traceback.format_exc())
@@ -324,6 +324,9 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
         for i, (project, pcb) in enumerate(jobs):
             board = board_name(pcb)
             blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+            jopt = dict(opt)
+            if opt.get("board_colors"):                  # окно: свой цвет у каждой платы
+                jopt["board_color"] = opt["board_colors"][i]
             if i > 0 and not _wait_altium_closed():
                 msg = "Altium не закрылся после предыдущей платы — выгрузка пропущена"
                 results[i] = {"error": msg}
@@ -332,14 +335,14 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
             status(i, "altium")
             work = tempfile.mkdtemp(prefix="pcb_step_plus_altium_")
             try:
-                step, gdir = altium_stage(x2, project, pcb, work, opt, blog)
+                step, gdir = altium_stage(x2, project, pcb, work, jopt, blog)
             except Exception as e:
                 blog(traceback.format_exc())
                 shutil.rmtree(work, ignore_errors=True)
                 results[i] = {"error": str(e)}
                 status(i, "error", str(e))
                 continue
-            pool.submit(build_job, i, project, board, step, gdir, work, blog)
+            pool.submit(build_job, i, project, board, step, gdir, work, blog, jopt)
     finally:
         pool.shutdown(wait=True)
     return results
