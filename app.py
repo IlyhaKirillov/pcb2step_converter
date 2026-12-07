@@ -17,6 +17,7 @@ import threading
 import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 import altium_export
 import nx_export
@@ -25,11 +26,12 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.6"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 AS_ALTIUM = "Как в Altium"
 CUSTOM = "Свой цвет"
+MIXED = "разные"                 # в поле «Цвет платы», когда у выделенных плат цвета разные
 ALTIUM_CUSTOM = "Свой путь к X2.EXE"
 BOARD_COLORS = {
     AS_ALTIUM: None,
@@ -71,6 +73,9 @@ HELP = {
            "Ваша плата в Altium при этом не меняется: новые модели попадают только в выгружаемый файл.",
     "color": "Цвет маски платы в модели. «Как в Altium» — цвет из проекта.\n"
              "Меняет только цвет модели, на проект не влияет.\n\n"
+             "Цвет у каждой платы свой (колонка «Цвет» в списке). Выбор здесь применяется к выделенным "
+             "в списке платам (несколько — с Ctrl или Shift) и к платам, которые вы добавите дальше. "
+             "То же — правой кнопкой по строке списка.\n\n"
              "На белой плате белая шелкография будет плохо видна.",
     "thickness": "Толщина платы считается из стека слоёв Altium (Design » Layer Stack Manager) "
                  "сразу при добавлении платы в список: медь + диэлектрик + маска, как в 3D-модели Altium. "
@@ -220,6 +225,7 @@ class App(tk.Tk):
         self.jobs = []                       # [(проект, плата)] в порядке списка
         self.pre_thick = {}                  # плата -> толщина по стеку слоёв (мм) или None
         self.stacks = {}                     # плата -> результат altium_export.pcb_stack
+        self.colors = {}                     # job_key -> (название цвета, [r, g, b] 0..1 или None)
 
         ui_style.Header(self, resource("logo_header.png"), APP_TITLE,
                         "Bauman Racing Team  ·  проект Altium → STEP одной деталью с шелкографией  ·  v"
@@ -247,20 +253,29 @@ class App(tk.Tk):
         tf.pack(fill="both", expand=True)
         tf.columnconfigure(0, weight=1)
         tf.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(tf, columns=("board", "status", "thick", "project"), show="headings",
+        # первая колонка (#0) — образец цвета и имя платы; колонки не растягиваются, «Проект» — по
+        # длине самого длинного пути, лишнее листается горизонтальной полосой
+        self.tree = ttk.Treeview(tf, columns=("status", "thick", "color", "project"), show="tree headings",
                                  height=5, selectmode="extended")   # 5 строк: место под строку Altium
-        for col, title, w, st in (("board", "Плата", 150, False), ("status", "Состояние", 120, False),
-                                  ("thick", "Толщина", 80, False), ("project", "Проект", 260, True)):
+        self.tree.heading("#0", text="Плата", anchor="w")
+        self.tree.column("#0", width=170, minwidth=120, stretch=False, anchor="w")
+        for col, title, w in (("status", "Состояние", 110), ("thick", "Толщина", 75),
+                              ("color", "Цвет", 120), ("project", "Проект", 260)):
             self.tree.heading(col, text=title, anchor="w")
-            self.tree.column(col, width=w, stretch=st, anchor="w")
+            self.tree.column(col, width=w, minwidth=60, stretch=False, anchor="w")
         self.tree.tag_configure("bad", foreground=BRT["red"])
         self.tree.tag_configure("ok", foreground=BRT["green"])
         self.tree.tag_configure("odd", background="#F5F9FD")
         self.tree.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         sb.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=sb.set)
+        self.xsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
+        self.xsb.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=sb.set, xscrollcommand=self.on_xscroll)
         self.tree.bind("<<TreeviewSelect>>", self.on_select)
+        self.tree.bind("<Configure>", lambda e: self.fit_project_column())
+        self.tree.bind("<Button-3>", self.color_menu)
+        self.project_font = tkfont.nametofont("TkDefaultFont")
 
         # ---- карточка «Стек слоёв»: предпросмотр выбранной платы ----
         c_stack, ist = ui_style.card(body, "Стек слоёв", HELP["thickness"], help_icon)
@@ -306,7 +321,8 @@ class App(tk.Tk):
         ttk.Label(frm, text="Файл BRT_Components.PcbLib — из него берутся 3D-модели компонентов",
                   style="Muted.TLabel").grid(row=5, column=1, columnspan=2, sticky="w", padx=6)
 
-        # цвет платы: список типовых цветов маски + своя палитра
+        # цвет платы: список типовых цветов маски + своя палитра. Применяется к выделенным платам;
+        # board_rgb / v_color — последний выбор, его получают новые платы
         label_with_help(frm, 6, "Цвет платы:", HELP["color"], pad)
         crow = ttk.Frame(frm, style="Card.TFrame")
         crow.grid(row=6, column=1, columnspan=2, sticky="w", **pad)
@@ -323,8 +339,11 @@ class App(tk.Tk):
                                highlightbackground="#B9C8D8", highlightcolor="#B9C8D8",
                                font=(ui_style.FONT, 8), fg=BRT["muted"], pady=4)
         self.swatch.pack(side="left", padx=8)
-        ttk.Button(crow, text="Другой…", command=self.pick_color).pack(side="left")
-        self.update_swatch()
+        self.btn_color = ttk.Button(crow, text="Другой…", command=self.pick_color)
+        self.btn_color.pack(side="left")
+        self.board_color_name = self.v_color.get()
+        if self.board_color_name not in BOARD_COLORS:
+            self.board_color_name = CUSTOM if self.board_rgb else AS_ALTIUM
 
         # форматы: имя файла получает подпись формата (_214.step, _242.step, .prt)
         label_with_help(frm, 7, "Форматы:", HELP["formats"], pad)
@@ -373,9 +392,11 @@ class App(tk.Tk):
         self.txt.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
 
         # платы из прошлого запуска — после того как созданы все виджеты (нужна панель стека)
+        saved_colors = last.get("job_colors", {})
         for prj, pcb in last.get("jobs", []):
             if os.path.exists(prj) and os.path.exists(pcb):
-                self.add_job(prj, pcb)
+                c = saved_colors.get(self.job_key(prj, pcb))
+                self.add_job(prj, pcb, color=tuple(c) if c else None)
         if not self.jobs and last.get("project") and os.path.exists(last["project"]):
             # last.json старой версии (одна плата)
             try:
@@ -479,37 +500,113 @@ class App(tk.Tk):
             self.lbl_prt.grid_remove()
 
     # ---------- цвет платы ----------
+    @staticmethod
+    def color_text(name, rgb):
+        """Подпись цвета в колонке «Цвет»: своё — с кодом #RRGGBB."""
+        if rgb is not None and name not in BOARD_COLORS:
+            return "Свой " + "#%02X%02X%02X" % tuple(int(round(c * 255)) for c in rgb)
+        return name
+
     def on_color(self, _event=None):
         name = self.v_color.get()
         if name == CUSTOM:
             self.pick_color()
             return
-        self.board_rgb = BOARD_COLORS.get(name)
-        self.update_swatch()
+        self.set_color(name, BOARD_COLORS.get(name))
 
     def pick_color(self):
         from tkinter import colorchooser
-        init = "#%02x%02x%02x" % tuple(int(c * 255) for c in self.board_rgb) if self.board_rgb else None
-        res = colorchooser.askcolor(color=init, title="Цвет платы")
+        items = self.tree.get_children()
+        sel = self.tree.selection()
+        rgb = self.colors[self.job_key(*self.jobs[items.index(sel[0])])][1] if sel else self.board_rgb
+        init = "#%02x%02x%02x" % tuple(int(c * 255) for c in rgb) if rgb else None
+        res = colorchooser.askcolor(color=init, title="Цвет платы", parent=self)
         if res and res[0]:
-            self.board_rgb = [round(c / 255.0, 3) for c in res[0]]
-            self.v_color.set(CUSTOM)
-        self.update_swatch()
+            self.set_color(CUSTOM, [round(c / 255.0, 3) for c in res[0]])
+        else:
+            self.show_selected_color()                   # отмена — вернуть то, что было в поле
 
-    def update_swatch(self):
-        if self.board_rgb:
-            self.swatch.configure(bg="#%02x%02x%02x" % tuple(int(c * 255) for c in self.board_rgb), text="")
+    def set_color(self, name, rgb, rows=None):
+        """Цвет выделенным платам (или rows) и последний выбор — для новых плат."""
+        self.board_rgb, self.board_color_name = rgb, name
+        items = self.tree.get_children()
+        for iid in (self.tree.selection() if rows is None else rows):
+            prj, pcb = self.jobs[items.index(iid)]
+            self.colors[self.job_key(prj, pcb)] = (name, rgb)
+            self.draw_color(iid, name, rgb)
+        self.show_selected_color()
+
+    def draw_color(self, iid, name, rgb):
+        self.tree.item(iid, image=ui_style.swatch(rgb))
+        self.tree.set(iid, "color", self.color_text(name, rgb))
+
+    def show_selected_color(self):
+        """Поле «Цвет платы»: цвет выделенных плат, «разные» — если он у них разный;
+        ничего не выделено — последний выбор (его получат новые платы)."""
+        items = self.tree.get_children()
+        sel = [self.colors[self.job_key(*self.jobs[items.index(i)])] for i in self.tree.selection()]
+        if sel and any(c != sel[0] for c in sel):
+            self.v_color.set(MIXED)
+            self.swatch.configure(bg=BRT["card"], text="")
+            return
+        name, rgb = sel[0] if sel else (self.board_color_name, self.board_rgb)
+        self.v_color.set(name if name in BOARD_COLORS else CUSTOM)
+        if rgb:
+            self.swatch.configure(bg="#%02x%02x%02x" % tuple(int(c * 255) for c in rgb), text="")
         else:
             self.swatch.configure(bg=BRT["card"], text="Altium")
 
-    # ---------- выбор файлов ----------
+    def color_menu(self, event):
+        """Правая кнопка по строке: меню цветов для неё (или для всех выделенных, если она среди них)."""
+        iid = self.tree.identify_row(event.y)
+        if not iid or self.busy():
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+            self.on_select()
+        m = tk.Menu(self, tearoff=False, bg=BRT["card"], activebackground=BRT["select"],
+                    activeforeground=BRT["text"], font=(ui_style.FONT, 9))
+        for name, rgb in BOARD_COLORS.items():
+            m.add_command(label=name, image=ui_style.swatch(rgb), compound="left",
+                          command=lambda n=name, c=rgb: self.set_color(n, c))
+        m.add_separator()
+        m.add_command(label="Другой…", command=self.pick_color)
+        m.tk_popup(event.x_root, event.y_root)
+
+    # ---------- горизонтальная прокрутка списка ----------
+    def on_xscroll(self, first, last):
+        """Полоса прокрутки видна, только когда колонки не помещаются."""
+        self.xsb.set(first, last)
+        if float(first) <= 0.0 and float(last) >= 1.0:
+            self.xsb.grid_remove()
+        else:
+            self.xsb.grid()
+
+    def fit_project_column(self):
+        """«Проект» — по длине самого длинного пути, но не уже свободного места в списке."""
+        need = max([self.project_font.measure(prj) for prj, _ in self.jobs] + [0]) + 24
+        others = sum(self.tree.column(c, "width") for c in ("#0", "status", "thick", "color"))
+        free = self.tree.winfo_width() - others - 4
+        width = max(need, free, 120)
+        if width != self.tree.column("project", "width"):
+            self.tree.column("project", width=width)
+
     # ---------- список плат ----------
-    def add_job(self, prj, pcb):
+    @staticmethod
+    def job_key(prj, pcb):
+        return os.path.normcase(prj) + "|" + os.path.normcase(pcb)
+
+    def add_job(self, prj, pcb, color=None):
+        """color — (название, rgb) из прошлого запуска; None — последний выбранный цвет."""
         key = (os.path.normcase(prj), os.path.normcase(pcb))
         if any((os.path.normcase(a), os.path.normcase(b)) == key for a, b in self.jobs):
             return                                       # такая плата уже в списке
         self.jobs.append((prj, pcb))
-        self.tree.insert("", "end", values=(core.board_name(pcb), "ждёт", "", prj))
+        name, rgb = color or (self.board_color_name, self.board_rgb)
+        self.colors[self.job_key(prj, pcb)] = (name, rgb)
+        self.tree.insert("", "end", text=core.board_name(pcb), image=ui_style.swatch(rgb),
+                         values=("ждёт", "", self.color_text(name, rgb), prj))
+        self.fit_project_column()
         self.show_pre_thick(len(self.jobs) - 1)
 
     def show_pre_thick(self, i):
@@ -523,8 +620,9 @@ class App(tk.Tk):
         self.on_select()
 
     def on_select(self, _event=None):
-        """Выбранная в списке плата -> картинка её стека слоёв."""
+        """Выбранная в списке плата -> картинка её стека слоёв и её цвет в поле «Цвет платы»."""
         sel = self.tree.selection()
+        self.show_selected_color()
         if not sel:
             self.stack_view.show(None, None)
             return
@@ -592,11 +690,13 @@ class App(tk.Tk):
             self.tree.delete(iid)
         self.jobs = [j for j in self.jobs if j]
         self.restripe()
+        self.fit_project_column()
         self.on_select()
 
     def clear_jobs(self):
         self.tree.delete(*self.tree.get_children())
         self.jobs = []
+        self.fit_project_column()
         self.on_select()
 
     def set_row(self, i, status=None, thick=None, tag=None):
@@ -605,11 +705,11 @@ class App(tk.Tk):
             # без явного цвета строка красная, если толщина по стеку слоёв вне допуска
             th = self.pre_thick.get(os.path.normcase(self.jobs[i][1]))
             tag = "bad" if th is not None and self.thickness_bad(th) else None
-        vals = list(self.tree.item(iid, "values"))
+        vals = list(self.tree.item(iid, "values"))         # состояние, толщина, цвет, проект
         if status is not None:
-            vals[1] = status
+            vals[0] = status
         if thick is not None:
-            vals[2] = thick
+            vals[1] = thick
         self.tree.item(iid, values=vals, tags=((tag,) if tag else ()) + (self.zebra(i),))
         self.tree.see(iid)
 
@@ -726,7 +826,8 @@ class App(tk.Tk):
                                        "Продолжить без PRT (выгрузить только STEP)?"):
                 return
             opt["formats"] = [f for f in opt["formats"] if f != "prt"] or ["214"]
-        opt["board_color"] = self.board_rgb
+        # цвет у каждой платы свой: run_batch берёт board_colors[i] вместо board_color
+        opt["board_colors"] = [self.colors[self.job_key(prj, pcb)][1] for prj, pcb in jobs]
         opt["update_models"] = self.v_models.get()
         opt["models_library"] = self.v_lib.get().strip()
         if opt["update_models"] and not opt["models_library"]:
@@ -739,7 +840,8 @@ class App(tk.Tk):
             messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
             return
         save_last({"jobs": [list(j) for j in jobs], "out": out_user, "open_folder": self.v_open.get(),
-                   "board_color_name": self.v_color.get(), "board_color_rgb": self.board_rgb,
+                   "board_color_name": self.board_color_name, "board_color_rgb": self.board_rgb,
+                   "job_colors": {self.job_key(*j): list(self.colors[self.job_key(*j)]) for j in jobs},
                    "models_library": opt["models_library"], "update_models": opt["update_models"],
                    "formats": [k for k in ("214", "242", "prt") if self.v_fmt[k].get()],
                    "altium_choice": self.altium_choice, "altium_custom": self.altium_custom})
@@ -768,8 +870,12 @@ class App(tk.Tk):
 
     def set_busy(self, busy):
         st = ["disabled"] if busy else ["!disabled"]
-        for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear):
+        # цвет во время выгрузки не меняем: очередь уже ушла с прежними цветами
+        for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear, self.cb_color, self.btn_color):
             b.state(st)
+
+    def busy(self):
+        return self.worker is not None and self.worker.is_alive()
 
     def thickness_bad(self, th):
         t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])

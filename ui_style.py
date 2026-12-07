@@ -129,6 +129,39 @@ def apply_style(root, asset):
                 lightcolor="#C9D6E3", darkcolor="#C9D6E3", gripcount=0, arrowsize=10, width=10)
     s.map("Vertical.TScrollbar", background=[("active", c["blue"]), ("pressed", c["blue_dark"])],
           lightcolor=[("active", c["blue"])], darkcolor=[("active", c["blue"])])
+    s.layout("Horizontal.TScrollbar", [("Horizontal.Scrollbar.trough", {"sticky": "we", "children": [
+        ("Horizontal.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    s.configure("Horizontal.TScrollbar", background="#C9D6E3", troughcolor=c["card"], bordercolor=c["card"],
+                lightcolor="#C9D6E3", darkcolor="#C9D6E3", gripcount=0, arrowsize=10, width=10)
+    s.map("Horizontal.TScrollbar", background=[("active", c["blue"]), ("pressed", c["blue_dark"])],
+          lightcolor=[("active", c["blue"])], darkcolor=[("active", c["blue"])])
+
+    # строка таблицы без значка раскрытия «дерева»: в первой колонке только образец цвета и имя платы
+    s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("Treeitem.image", {"side": "left", "sticky": ""}),
+        ("Treeitem.focus", {"side": "left", "sticky": "", "children": [
+            ("Treeitem.text", {"side": "left", "sticky": ""})]})]})])
+    s.configure("Treeview.Item", padding=(4, 0))
+
+
+_SWATCHES = {}
+
+
+def swatch(rgb):
+    """Квадрат 14x14 цвета платы для списка и меню. rgb 0..1 или None («как в Altium» — светлый
+    квадрат с рамкой). Только прямые линии, поэтому сглаживание не нужно. Справа 6 px прозрачного
+    поля — отступ до текста."""
+    key = None if rgb is None else tuple(int(round(v * 255)) for v in rgb)
+    if key not in _SWATCHES:
+        n = 14
+        img = tk.PhotoImage(width=n + 6, height=n)
+        fill = "#EEF3F8" if key is None else "#%02x%02x%02x" % key
+        img.put(fill, to=(0, 0, n, n))
+        border = "#9FB2C6" if key is None else "#%02x%02x%02x" % tuple(int(v * 0.7) for v in key)
+        for a, b in (((0, 0), (n, 1)), ((0, n - 1), (n, n)), ((0, 0), (1, n)), ((n - 1, 0), (n, n))):
+            img.put(border, to=a + b)
+        _SWATCHES[key] = img
+    return _SWATCHES[key]
 
 
 def card(parent, title=None, help_text=None, help_factory=None):
