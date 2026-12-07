@@ -26,7 +26,7 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 AS_ALTIUM = "Как в Altium"
@@ -106,7 +106,19 @@ HELP = {
                     "Результат: папка <плата>_Gerber с файлами, архив <плата>_gerber.zip (его загружать на сайт) и "
                     "<плата>_паспорт.txt — размер, слои, толщина, отверстия для формы заказа. "
                     "Отдельные платы и готовые панели выгружаются одинаково.",
-    "gerber_outline": "Резонит ждёт контур платы на слое Mechanical 4, внутренние вырезы — на Mechanical 3.\n\n"
+    "gerber_bom": "Галочка «BOM (Excel)» — вместе с Gerber выгрузить перечень компонентов платы "
+                  "<плата>_BOM.xlsx (в ту же папку <плата>_Gerber). Отдельного запуска Altium не нужно.\n\n"
+                  "В таблице: обозначения, наименование (Comment), описание, корпус, SMD/THT, сторона, "
+                  "количество на плату и на заказ, ссылки «Купить» и «Даташит», производитель и Part Number "
+                  "(если заданы в схеме), колонка «Запаяно» — отмечать при пайке.\n\n"
+                  "Ссылки берутся из параметров Link компонентов в схеме; магазин это или даташит, программа "
+                  "определяет по адресу, порядок Link не важен. Оранжевые строки — замечания: нет ссылки на "
+                  "магазин, нет описания, тот же Comment с другим корпусом.\n\n"
+                  "«Комплектов» — сколько плат заказываете: на заказ = на плату × комплекты + запас на "
+                  "пассивку (R, C, L, FB). Если в списке несколько плат — ещё общий лист BOM_закупка.xlsx: "
+                  "одинаковые компоненты всех плат сложены.\n\n"
+                  "Для панели BOM не делается (на ней нет компонентов) — выгружайте BOM для самих плат.",
+    "gerber_outline":"Резонит ждёт контур платы на слое Mechanical 4, внутренние вырезы — на Mechanical 3.\n\n"
                       "Программа выгружает Mechanical 1, 3 и 4 и смотрит, где нарисован контур. "
                       "Если Mechanical 4 пуст, а на Mechanical 1 есть контур, файл Mechanical 1 отдаётся как "
                       "Mechanical 4 (.GM4). Проект в Altium при этом не меняется.\n\n"
@@ -464,20 +476,34 @@ class App(tk.Tk):
         grow = ttk.Frame(frm, style="Card.TFrame")
         grow.grid(row=10, column=1, columnspan=2, sticky="w", **pad)
         self.v_paste = tk.BooleanVar(value=last.get("gerber_paste", bool(self.opt.get("gerber_paste"))))
-        ttk.Checkbutton(grow, text="Слои пасты (для трафарета)", variable=self.v_paste,
-                        style="Card.TCheckbutton").pack(side="left", padx=(0, 18))
-        ttk.Checkbutton(grow, text="Открыть папку после выгрузки", variable=self.v_open,
+        # строки короткие: в окне минимальной ширины на значения остаётся ~320 px, подробности — в «?»
+        ttk.Checkbutton(grow, text="Слои пасты (трафарет)", variable=self.v_paste,
+                        style="Card.TCheckbutton").pack(side="left", padx=(0, 14))
+        self.v_bom = tk.BooleanVar(value=last.get("gerber_bom", bool(self.opt.get("gerber_bom"))))
+        ttk.Checkbutton(grow, text="BOM (Excel)", variable=self.v_bom,
                         style="Card.TCheckbutton").pack(side="left")
         label_with_help(frm, 11, "Контур платы:", HELP["gerber_outline"], pad)
-        ttk.Label(frm, style="Card.TLabel",
-                  text="Mechanical 4; если он пуст — Mechanical 1 (выдаётся как Mechanical 4)"
+        ttk.Label(frm, style="Card.TLabel", text="Mechanical 4 (пуст — берётся Mechanical 1)"
                   ).grid(row=11, column=1, columnspan=2, sticky="w", **pad)
-        label_with_help(frm, 12, "Производство:", HELP["gerber_rules"], pad)
+        label_with_help(frm, 12, "BOM:", HELP["gerber_bom"], pad)
+        brow = ttk.Frame(frm, style="Card.TFrame")
+        brow.grid(row=12, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Label(brow, text="Комплектов:", style="Card.TLabel").pack(side="left")
+        self.v_kits = tk.StringVar(value=str(last.get("bom_kits", self.opt.get("bom_kits", 1))))
+        ttk.Spinbox(brow, from_=1, to=999, width=5, textvariable=self.v_kits).pack(side="left", padx=(6, 10))
+        # пояснение отдельной строкой под полем: переносится по ширине ячейки (как подпись под папкой)
+        kits_hint = ttk.Label(frm, style="Muted.TLabel", wraplength=300,
+                              text="На заказ = на плату × комплекты + запас %d %% (мин. %d шт.) "
+                                   "на резисторы, конденсаторы, дроссели" % (self.opt.get("bom_reserve_pct", 10),
+                                                                             self.opt.get("bom_reserve_min", 2)))
+        kits_hint.grid(row=13, column=1, columnspan=2, sticky="ew", padx=6)
+        kits_hint.bind("<Configure>", lambda e: kits_hint.configure(wraplength=max(e.width - 4, 100)))
+        label_with_help(frm, 14, "Производство:", HELP["gerber_rules"], pad)
         rrow = ttk.Frame(frm, style="Card.TFrame")
-        rrow.grid(row=12, column=1, columnspan=2, sticky="w", **pad)
-        ttk.Button(rrow, text="Правила Резонита…", command=self.rezonit_rules).pack(side="left")
-        ttk.Label(rrow, text="выгрузка из Altium и требования к комплектам плат",
-                  style="Muted.TLabel").pack(side="left", padx=(10, 0))
+        rrow.grid(row=14, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Button(rrow, text="Правила Резонита…", command=self.rezonit_rules).pack(side="left", padx=(0, 14))
+        ttk.Checkbutton(rrow, text="Открыть папку", variable=self.v_open,
+                        style="Card.TCheckbutton").pack(side="left")
         self.gerber_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) >= 10]
 
         # ---- кнопка, прогресс и журнал ----
@@ -1037,6 +1063,14 @@ class App(tk.Tk):
     def start_gerber(self, jobs, out_user, opt):
         """Раздел Gerber: проверки и запуск выгрузки для производства."""
         opt["gerber_paste"] = self.v_paste.get()
+        opt["gerber_bom"] = self.v_bom.get()
+        try:
+            opt["bom_kits"] = int(self.v_kits.get())
+            if not 1 <= opt["bom_kits"] <= 999:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror(APP_TITLE, "«Комплектов» — целое число от 1 до 999.")
+            return
         dirs = {}
         for prj, pcb in jobs:
             d = core.production_dir(prj, core.board_name(pcb), out_user or None)
@@ -1049,11 +1083,12 @@ class App(tk.Tk):
             return
         exist = [v[0] for v in dirs.values() if os.path.isdir(v[0]) and os.listdir(v[0])]
         if exist and not messagebox.askyesno(
-                APP_TITLE, "Папки уже есть:\n%s\n\nФайлы Gerber этих плат будут заменены "
+                APP_TITLE, "Папки уже есть:\n%s\n\nФайлы Gerber (и BOM) этих плат будут заменены "
                 "(другие файлы в папках не трогаются). Продолжить?" % "\n".join(exist),
                 icon="warning", default="no"):
             return
-        self.save_state(jobs, out_user, gerber_paste=opt["gerber_paste"])
+        self.save_state(jobs, out_user, gerber_paste=opt["gerber_paste"], gerber_bom=opt["gerber_bom"],
+                        bom_kits=opt["bom_kits"])
         self.launch(jobs, 1, core.run_production_batch, out_user, opt)
 
     def save_state(self, jobs, out_user, **extra):
@@ -1176,6 +1211,12 @@ class App(tk.Tk):
                          text="%s, слоёв меди %s, отверстий %s, минимальное %s\nКонтур: %s"
                               % (pas["Размер по контуру"], pas["Слоёв меди"], pas["Отверстий"].split(" ")[0],
                                  pas["Минимальное отверстие"], pas["Контур"])).pack(anchor="w", pady=(2, 0))
+                b = r.get("bom") or {}
+                if b.get("path"):
+                    tk.Label(body, bg=BRT["card"], fg=BRT["text"], justify="left", anchor="w", font=(F, 9),
+                             text="BOM: позиций %d, компонентов %d — %s"
+                                  % (b["positions"], b["count"], os.path.basename(b["path"]))
+                             ).pack(anchor="w", pady=(2, 0))
                 for w in r["warnings"]:
                     tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
                              font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
@@ -1187,6 +1228,12 @@ class App(tk.Tk):
             tk.Label(body, text="Толщина платы: %.2f мм" % th, bg=BRT["card"],
                      fg=BRT["red"] if bad else BRT["green"],
                      font=(F, 9, "bold")).pack(anchor="w", pady=(2, 0))
+        purchase = next((r["purchase"] for r in results if r and r.get("purchase")), None)
+        if purchase:
+            tk.Frame(body, height=1, bg=BRT["line"]).pack(fill="x", pady=8)
+            ttk.Label(body, text="Закупка по всем платам", style="Card.TLabel",
+                      font=(F, 10, "bold")).pack(anchor="w")
+            ttk.Label(body, text=purchase, wraplength=540, style="Muted.TLabel").pack(anchor="w")
         if any_bad:
             tk.Label(body, fg=BRT["red"], bg=BRT["card"], justify="left", wraplength=540, font=(F, 9, "bold"),
                      text="\nТолщина отмеченных красным плат не соответствует реальной "
@@ -1220,6 +1267,8 @@ def main():
                         help="Gerber и сверловка для производства вместо STEP (папка: --out\\плата_Gerber "
                              "или <проект>\\Production\\плата_Gerber)")
         ap.add_argument("--paste", action="store_true", help="с --gerber: добавить слои пасты")
+        ap.add_argument("--bom", action="store_true", help="с --gerber: ещё BOM платы (xlsx)")
+        ap.add_argument("--kits", type=int, help="с --bom: сколько комплектов заказывать (по умолчанию 1)")
         a = ap.parse_args()
         opt["copper"] = a.copper or opt["copper"]
         if a.formats:
@@ -1236,6 +1285,9 @@ def main():
         log_dir = a.out or os.path.dirname(os.path.abspath(a.project[0]))
         os.makedirs(log_dir, exist_ok=True)
         opt["gerber_paste"] = a.paste or opt.get("gerber_paste", False)
+        opt["gerber_bom"] = a.bom or opt.get("gerber_bom", False)
+        if a.kits:
+            opt["bom_kits"] = a.kits
         with open(os.path.join(log_dir, "pcb_step_plus.log"), "w", encoding="utf-8") as lf:
             def sink(m):
                 lf.write(m + "\n")

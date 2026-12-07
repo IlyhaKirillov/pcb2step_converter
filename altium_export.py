@@ -155,11 +155,13 @@ def _pas_str(s):
     return "'" + s.replace("'", "''") + "'"
 
 
-def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step, libs=(), quit_after=True):
+def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step, libs=(), quit_after=True,
+                bom_path=None):
     """Скрипт DelphiScript + проект скрипта .PrjScr. Пути вшиваются в текст.
     Порядок: Gerber с исходной платы -> обновление компонентов из библиотек (в памяти)
     -> STEP. Так шелкография остаётся как на реальной плате, а 3D-модели берутся свежие.
-    outjob_step=None — только первый OutJob (Gerber для производства)."""
+    outjob_step=None — только первый OutJob (Gerber для производства).
+    bom_path — записать туда список компонентов платы (DumpComponents) для BOM."""
     # Имя процедуры не должно совпадать со словами Delphi (Export, Program и т.п.):
     # иначе парсер AD25 выдаёт "Program name expected". Журнал передаётся в Log параметром.
     pas = r"""Procedure Log(SL : TStringList; Msg : String);
@@ -213,6 +215,51 @@ Begin
   Result := N;
 End;
 
+// Компоненты платы для BOM (bom.py): строка на компонент, поля через табуляцию — обозначение,
+// Comment, посадочное место, сторона (1 — Bottom), X и Y от начала координат платы (мм), поворот,
+// SourceUniqueId, SourceLibReference, SourceDescription, ComponentKind, выводов, выводов с отверстием.
+Procedure DumpComponents(SL : TStringList; Board : IPCB_Board; FilePath : String);
+Var
+  It   : IPCB_BoardIterator;
+  GIt  : IPCB_GroupIterator;
+  Comp : IPCB_Component;
+  Pad  : IPCB_Pad;
+  Lst  : TStringList;
+  N, NH, Side : Integer;
+Begin
+  Lst := TStringList.Create;
+  It := Board.BoardIterator_Create;
+  It.AddFilter_ObjectSet(MkSet(eComponentObject));
+  It.AddFilter_LayerSet(AllLayers);
+  It.AddFilter_Method(eProcessAll);
+  Comp := It.FirstPCBObject;
+  While Comp <> Nil Do
+  Begin
+    N := 0;
+    NH := 0;
+    GIt := Comp.GroupIterator_Create;
+    GIt.AddFilter_ObjectSet(MkSet(ePadObject));
+    Pad := GIt.FirstPCBObject;
+    While Pad <> Nil Do
+    Begin
+      N := N + 1;
+      If Pad.HoleSize > 0 Then NH := NH + 1;
+      Pad := GIt.NextPCBObject;
+    End;
+    Comp.GroupIterator_Destroy(GIt);
+    If Comp.Layer = eBottomLayer Then Side := 1 Else Side := 0;
+    Lst.Add(Comp.Name.Text + #9 + Comp.Comment.Text + #9 + Comp.Pattern + #9 + IntToStr(Side) + #9 +
+            FloatToStr(CoordToMMs(Comp.X - Board.XOrigin)) + #9 + FloatToStr(CoordToMMs(Comp.Y - Board.YOrigin)) + #9 +
+            FloatToStr(Comp.Rotation) + #9 + Comp.SourceUniqueId + #9 + Comp.SourceLibReference + #9 +
+            Comp.SourceDescription + #9 + IntToStr(Comp.ComponentKind) + #9 + IntToStr(N) + #9 + IntToStr(NH));
+    Comp := It.NextPCBObject;
+  End;
+  Board.BoardIterator_Destroy(It);
+  Lst.SaveToFile(FilePath);
+  Log(SL, 'components: ' + IntToStr(Lst.Count));
+  Lst.Free;
+End;
+
 // Обновить посадочные места платы из библиотеки LibPath штатной командой
 // «Update PCB With All Footprints» (PCB:UpdateFootprints Mode=All). Она показывает окно
 // «Component(s) Update Options» — его нажимает OK программа снаружи (altium_export.py).
@@ -256,6 +303,7 @@ Begin
     Board := PCBServer.GetPCBBoardByPath(%(pcb)s);
     If Board = Nil Then Log(SL, 'WARN board interface nil, libraries skipped') Else
     Begin
+%(bom)s
 %(libs)s
     End;
     If PcbDoc <> Nil Then Client.ShowDocument(PcbDoc);
@@ -276,6 +324,8 @@ End;
        "job_s_call": "RunOutJob(SL, %s);" % _pas_str(outjob_step) if outjob_step else "",
        "medium": _pas_str(MEDIUM), "detail": 5,
        "libs": "\n".join("      UpdateFromLib(SL, PcbDoc, Board, %s);" % _pas_str(l) for l in libs),
+       # список компонентов для BOM — с исходной платы, до обновления из библиотек
+       "bom": "      DumpComponents(SL, Board, %s);" % _pas_str(bom_path) if bom_path else "",
        "quit": "ResetParameters; RunProcess('Client:QuitFromEDAClient');" if quit_after else ""}
     pas_path = os.path.join(folder, "pcb_step_plus.pas")
     prj_path = os.path.join(folder, "pcb_step_plus.PrjScr")
@@ -625,10 +675,10 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     return steps[0], gerber_dir
 
 
-def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=print):
+def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=print, bom_path=None):
     """Gerber и сверловка для производства (слои codes — prod_plot_codes). Плата не меняется.
     Возвращает папку, куда Altium положил файлы (внутри work_dir): Gerber — в подпапке Gerber,
-    сверловка — в подпапке NC Drill."""
+    сверловка — в подпапке NC Drill. bom_path — куда записать список компонентов для BOM."""
     project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
     out_dir = os.path.join(work_dir, "out")
     os.makedirs(out_dir, exist_ok=True)
@@ -637,7 +687,7 @@ def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=
     make_prod_outjob(job, pcb_path, out_dir, codes)
     tmp_prj = os.path.join(work_dir, "pcb_step_plus_tmp.PrjPcb")
     make_temp_project(tmp_prj, pcb_path, [job])
-    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job, None)
+    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job, None, bom_path=bom_path)
     txt = _run_altium(x2_exe, prj, log_path, timeout, log)
     gtl = glob.glob(os.path.join(out_dir, "**", "*.GTL"), recursive=True) + \
         glob.glob(os.path.join(out_dir, "**", "*.GBL"), recursive=True)
