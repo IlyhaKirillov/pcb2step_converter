@@ -11,6 +11,7 @@
      с цветом (STYLED_ITEM) и слоем (PRESENTATION_LAYER_ASSIGNMENT).
 """
 
+import collections
 import re
 
 # сущность: #id = тело ;   (точка с запятой внутри строк в кавычках не считается)
@@ -222,6 +223,31 @@ def _style_chain(ents, nid, name, rgb):
     return c + 6, c + 7
 
 
+_RGB_RE = re.compile(r"COLOUR_RGB\('[^']*',([-\d.Ee+]+),([-\d.Ee+]+),([-\d.Ee+]+)\)")
+
+
+def rep_color(sf, rep):
+    """Цвет тела платы rep в STEP Altium: самый частый COLOUR_RGB среди стилей его геометрии
+    (у верхней грани маски, боковин и т. д.). None — стилей нет."""
+    ents = sf.ents
+    geom = sf.closure([rep])
+    seen = collections.Counter()
+    for i, b in ents.items():
+        t = etype(b)
+        if t not in ("STYLED_ITEM", "OVER_RIDING_STYLED_ITEM"):
+            continue
+        r = refs(b)
+        item = r[-1] if t == "STYLED_ITEM" else r[-2]
+        if item not in geom:
+            continue
+        styles = [x for x in r if x != item]          # только стили, без самой геометрии
+        for c in sf.closure(styles):
+            m = _RGB_RE.match(ents.get(c, ""))
+            if m:
+                seen[tuple(round(float(x), 4) for x in m.groups())] += 1
+    return list(seen.most_common(1)[0][0]) if seen else None
+
+
 def _recolor(sf, rep, rgb, nid):
     """Перекрасить всю геометрию представления rep (тело платы) в цвет rgb.
     Стили, которые Altium повесил на тело и его грани, переводятся на новый цвет;
@@ -257,12 +283,13 @@ def _recolor(sf, rep, rgb, nid):
 
 
 def merge(main_path, layers, out_path, part_name, single_rep=True, drop_curves=True,
-          board_rep=None, board_rgb=None, round_numbers=True):
+          board_rep=None, board_rgb=None, round_numbers=True, drop_rep=None):
     """
     main_path : STEP из Altium (отдельные детали или одна деталь).
     layers    : список словарей {"path", "name", "rgb": (r, g, b) 0..1}
                 (временные STEP с одним слоем каждый).
     out_path  : куда писать результат — одна деталь part_name.
+    drop_rep  : представление, которое не попадает в результат (тело платы, заменённое слоем).
     Возвращает словарь со статистикой.
     """
     main = StepFile(main_path)
@@ -282,7 +309,10 @@ def merge(main_path, layers, out_path, part_name, single_rep=True, drop_curves=T
     ents = main.ents
     layer_info = []
 
-    if board_rep is not None and board_rgb is not None:
+    if drop_rep in reps:
+        # тело заменено слоем (плата с вырезанными via) — старое удалит сборка мусора
+        reps.remove(drop_rep)
+    elif board_rep is not None and board_rgb is not None:
         nid = _recolor(main, board_rep, board_rgb, nid)
 
     for L in layers:

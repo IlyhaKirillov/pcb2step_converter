@@ -156,12 +156,13 @@ def _pas_str(s):
 
 
 def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step, libs=(), quit_after=True,
-                bom_path=None):
+                bom_path=None, vias_path=None):
     """Скрипт DelphiScript + проект скрипта .PrjScr. Пути вшиваются в текст.
     Порядок: Gerber с исходной платы -> обновление компонентов из библиотек (в памяти)
     -> STEP. Так шелкография остаётся как на реальной плате, а 3D-модели берутся свежие.
     outjob_step=None — только первый OutJob (Gerber для производства).
-    bom_path — записать туда список компонентов платы (DumpComponents) для BOM."""
+    bom_path — записать туда список компонентов платы (DumpComponents) для BOM.
+    vias_path — записать туда переходные отверстия (DumpVias)."""
     # Имя процедуры не должно совпадать со словами Delphi (Export, Program и т.п.):
     # иначе парсер AD25 выдаёт "Program name expected". Журнал передаётся в Log параметром.
     pas = r"""Procedure Log(SL : TStringList; Msg : String);
@@ -260,6 +261,32 @@ Begin
   Lst.Free;
 End;
 
+// Переходные отверстия: X, Y (мм от начала координат платы), отверстие, диаметр площадки.
+// Altium в STEP их не вырезает — это делает pcb_step_plus.py.
+Procedure DumpVias(SL : TStringList; Board : IPCB_Board; FilePath : String);
+Var
+  It  : IPCB_BoardIterator;
+  Via : IPCB_Via;
+  Lst : TStringList;
+Begin
+  Lst := TStringList.Create;
+  It := Board.BoardIterator_Create;
+  It.AddFilter_ObjectSet(MkSet(eViaObject));
+  It.AddFilter_LayerSet(AllLayers);
+  It.AddFilter_Method(eProcessAll);
+  Via := It.FirstPCBObject;
+  While Via <> Nil Do
+  Begin
+    Lst.Add(FloatToStr(CoordToMMs(Via.X - Board.XOrigin)) + #9 + FloatToStr(CoordToMMs(Via.Y - Board.YOrigin)) + #9 +
+            FloatToStr(CoordToMMs(Via.HoleSize)) + #9 + FloatToStr(CoordToMMs(Via.Size)));
+    Via := It.NextPCBObject;
+  End;
+  Board.BoardIterator_Destroy(It);
+  Lst.SaveToFile(FilePath);
+  Log(SL, 'vias: ' + IntToStr(Lst.Count));
+  Lst.Free;
+End;
+
 // Обновить посадочные места платы из библиотеки LibPath штатной командой
 // «Update PCB With All Footprints» (PCB:UpdateFootprints Mode=All). Она показывает окно
 // «Component(s) Update Options» — его нажимает OK программа снаружи (altium_export.py).
@@ -304,6 +331,7 @@ Begin
     If Board = Nil Then Log(SL, 'WARN board interface nil, libraries skipped') Else
     Begin
 %(bom)s
+%(vias)s
 %(libs)s
     End;
     If PcbDoc <> Nil Then Client.ShowDocument(PcbDoc);
@@ -326,6 +354,7 @@ End;
        "libs": "\n".join("      UpdateFromLib(SL, PcbDoc, Board, %s);" % _pas_str(l) for l in libs),
        # список компонентов для BOM — с исходной платы, до обновления из библиотек
        "bom": "      DumpComponents(SL, Board, %s);" % _pas_str(bom_path) if bom_path else "",
+       "vias": "      DumpVias(SL, Board, %s);" % _pas_str(vias_path) if vias_path else "",
        "quit": "ResetParameters; RunProcess('Client:QuitFromEDAClient');" if quit_after else ""}
     pas_path = os.path.join(folder, "pcb_step_plus.pas")
     prj_path = os.path.join(folder, "pcb_step_plus.PrjScr")
@@ -651,7 +680,8 @@ def _read_log(path, tries=1):
 
 
 def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=print, libs=()):
-    """Выгрузить STEP и Gerber. Возвращает (путь_к_step, папка_gerber)."""
+    """Выгрузить STEP и Gerber. Возвращает (путь_к_step, папка_gerber).
+    Переходные отверстия — в work_dir\vias.txt (read_vias)."""
     # путь с прямыми слешами (D:/...) Altium не сопоставляет с платой в OutJob -> 0 файлов
     project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
     out_dir = os.path.join(work_dir, "out")
@@ -664,7 +694,8 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     libs = [l for l in libs if os.path.exists(l)]
     tmp_prj = os.path.join(work_dir, "pcb_step_plus_tmp.PrjPcb")
     make_temp_project(tmp_prj, pcb_path, [job_g, job_s], libs)
-    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job_g, job_s, libs)
+    vias_path = os.path.join(work_dir, "vias.txt")
+    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job_g, job_s, libs, vias_path=vias_path)
     txt = _run_altium(x2_exe, prj, log_path, timeout, log)
     steps = glob.glob(os.path.join(out_dir, "**", "*.step"), recursive=True) + \
         glob.glob(os.path.join(out_dir, "**", "*.stp"), recursive=True)
@@ -742,3 +773,20 @@ def _run_altium(x2_exe, prj, log_path, timeout, log):
     if "ERROR" in txt or "finish" not in txt:
         raise RuntimeError("Altium сообщил об ошибке:\n" + txt)
     return txt
+
+
+def read_vias(path):
+    """vias.txt (DumpVias) -> [(x, y, отверстие, диаметр), мм]. Нет файла — []."""
+    if not os.path.exists(path):
+        return []
+    raw = open(path, "rb").read()
+    txt = raw.decode("utf-8-sig") if raw.startswith(b"\xef\xbb\xbf") else raw.decode("mbcs", "replace")
+    out = []
+    for line in txt.splitlines():
+        f = line.split("\t")
+        if len(f) >= 4:
+            try:
+                out.append(tuple(float(x.replace(",", ".")) for x in f[:4]))
+            except ValueError:
+                pass
+    return out

@@ -32,14 +32,17 @@ import step_merge  # noqa: E402
 DEFAULTS = {
     "silk_thickness_mm": 0.03,
     "copper_thickness_mm": 0.035,
-    "copper": False,
+    "copper": "none",               # медь внешних слоёв: "none", "open" — открытая (площадки), "all" — и под маской
     "single_object": True,          # одна деталь без дерева тел
     "keep_component_curves": False,  # каркасные линии из моделей Altium
     "arc_split_deg": 10.0,
-    "colors": {"Silk": [1.0, 1.0, 1.0], "Pads": [0.85, 0.68, 0.25], "Traces": [0.16, 0.50, 0.24]},
-    "output_name": "{board}",       # основа имени; формат дописывается: _214.step, _242.step, .prt
+    "colors": {"Silk": [1.0, 1.0, 1.0], "Pads": [0.85, 0.68, 0.25], "Traces": [0.16, 0.50, 0.24],
+               "Holes": [0.08, 0.08, 0.08]},
+    "traces_lighten": 0.35,         # медь под маской = цвет платы, осветлённый на эту долю
+    "via_cut_min_mm": 1.0,          # via с отверстием от стольких мм вырезаются в теле платы
+    "output_name": "{board}",       # основа имени; дописываются медь (_Cu-open, _Cu-all) и формат: _214.step ...
     "formats": ["214"],             # что выпускать: "214", "242", "prt"
-    "silk_mode": "surface",         # "surface" — поверхность (в разы легче), "solid" — тело толщиной silk_thickness_mm
+    "silk_mode": "surface",         # шелкография и медь: "surface" — поверхность (в разы легче), "solid" — тело
     "round_numbers": True,          # округлить числа в STEP до 1e-6 мм (~ -8 % размера)
     "nx_dir": "",                   # папка NX для PRT; пусто = найти автоматически
     "board_color": None,            # [r, g, b] 0..1 или None = как в Altium
@@ -164,8 +167,14 @@ def surface(shape2d, z, facing_up):
     return geo.shell(fs)
 
 
-def build(step_path, gerber_dir, out_path, name, opt, log):
-    """STEP из Altium + папка Gerber -> итоговый STEP."""
+def via_holes(vias, z0, t):
+    """Цилиндры отверстий via от z0 толщиной t (для выреза из тела платы)."""
+    return [geo.extrude(geo.translate(geo.disk(x, y, h), 0, 0, z0), t) for x, y, h, _ in vias]
+
+
+def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
+    """STEP из Altium + папка Gerber -> итоговый STEP.
+    vias — [(x, y, отверстие, диаметр)] мм (altium_export.read_vias): Altium их в STEP не вырезает."""
     tmp = tempfile.mkdtemp(prefix="pcb_step_plus_")
     try:
         log("Чтение STEP платы")
@@ -174,8 +183,10 @@ def build(step_path, gerber_dir, out_path, name, opt, log):
         log("  плата: %.1f x %.1f мм, толщина %.2f мм" % (bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2]))
         bpath = os.path.join(tmp, "board.step")
         step_merge.extract_rep(sf, rep, bpath)
+        altium_rgb = step_merge.rep_color(sf, rep)
         del sf
-        (zt, top2d), (zb, bot2d) = board_planes(geo.read_step(bpath))
+        board = geo.read_step(bpath)
+        (zt, top2d), (zb, bot2d) = board_planes(board)
 
         gb = find_gerbers(gerber_dir)
         if "silk_top" not in gb and "silk_bot" not in gb:
@@ -191,6 +202,14 @@ def build(step_path, gerber_dir, out_path, name, opt, log):
 
         colors = opt["colors"]
         layers = []
+        vias = [v for v in vias if v[2] > 0]
+        big = [v for v in vias if v[2] >= opt.get("via_cut_min_mm", 1.0)]
+        small = [v for v in vias if v[2] < opt.get("via_cut_min_mm", 1.0)]
+        as_surface = opt.get("silk_mode", "surface") == "surface"
+        cu_mode = copper_mode(opt)
+        # медь под маской — цвета платы, но светлее (как на настоящей плате); нет цвета — colors.Traces
+        base_rgb = opt.get("board_color") or altium_rgb
+        traces_rgb = lighter(base_rgb, opt.get("traces_lighten", 0.35)) if base_rgb else colors["Traces"]
 
         def add_layer(lname, shape, z0, t, color, up=1, as_surface=False):
             if shape is None:
@@ -207,6 +226,21 @@ def build(step_path, gerber_dir, out_path, name, opt, log):
             layers.append({"path": p, "name": lname, "rgb": tuple(color)})
             log("  %s: %s" % (lname, what))
 
+        board_rgb = opt.get("board_color")          # None = цвет как в Altium
+        drop_rep = None
+        if big:
+            # крупные via (крепёж) — настоящие отверстия: тело платы режется и заменяет тело Altium
+            log("Отверстия via в плате: %d (от %.1f мм)" % (len(big), opt.get("via_cut_min_mm", 1.0)))
+            cut_board = geo.cut(board, via_holes(big, zb - 1.0, zt - zb + 2.0))
+            p = os.path.join(tmp, "Board.step")
+            geo.write_step(cut_board, p)
+            layers.append({"path": p, "name": "Board", "rgb": tuple(board_rgb or altium_rgb or (0.0, 0.5, 0.0))})
+            drop_rep = rep
+        del board
+        if vias:
+            # медь и шелкография не заходят в отверстия via
+            holes2d = [geo.disk(x, y, h) for x, y, h, _ in vias]
+            top2d, bot2d = geo.cut(top2d, holes2d), geo.cut(bot2d, holes2d)
         for side in ("top", "bot"):
             plane2d = top2d if side == "top" else bot2d
             z_surf = zt if side == "top" else zb
@@ -214,15 +248,26 @@ def build(step_path, gerber_dir, out_path, name, opt, log):
             suffix = "Top" if side == "top" else "Bottom"
             mask = layer2d(gb["mask_" + side], shift) if "mask_" + side in gb else None
             z_silk = z_surf
-            if opt["copper"] and "cu_" + side in gb:
+            if cu_mode != "none" and "cu_" + side in gb:
+                # Медь поверхностью на высоте cu_t над платой (как шелкография: без боковых стенок,
+                # файл в разы легче). Открытая медь = медь в окнах маски; под маской — остальная.
                 log("Медь " + suffix)
                 cu_t = opt["copper_thickness_mm"]
-                cu = clean(geo.common(layer2d(gb["cu_" + side], shift), plane2d), opt["arc_split_deg"])
-                pads = clean(geo.common(cu, mask), opt["arc_split_deg"]) if (cu and mask) else None
-                traces = clean(geo.cut(cu, mask), opt["arc_split_deg"]) if (cu and mask) else cu
+                arc = opt["arc_split_deg"]
+                cu = clean(geo.common(layer2d(gb["cu_" + side], shift), plane2d), arc)
+                if cu is not None and mask is not None:
+                    pads = clean(geo.common(cu, mask), arc)
+                    traces = clean(geo.cut(cu, mask), arc) if cu_mode == "all" else None
+                else:
+                    pads, traces = cu, None         # нет маски — вся медь открыта
                 z0 = z_surf if up > 0 else z_surf - cu_t
-                add_layer("Copper_%s_Pads" % suffix, pads, z0, cu_t, colors["Pads"])
-                add_layer("Copper_%s_Traces" % suffix, traces, z0, cu_t, colors["Traces"])
+                add_layer("Copper_%s_Pads" % suffix, pads, z0, cu_t, colors["Pads"], up, as_surface)
+                add_layer("Copper_%s_Traces" % suffix, traces, z0, cu_t, traces_rgb, up, as_surface)
+                if small:
+                    # мелкие via в теле платы не режем (их сотни — тяжело): тёмный диск на месте отверстия
+                    dots = geo.compound([geo.disk(x, y, h) for x, y, h, _ in small])
+                    add_layer("Via_Holes_%s" % suffix, dots, z0, cu_t, colors.get("Holes", (0.08, 0.08, 0.08)),
+                              up, as_surface)
                 z_silk = z_surf + up * cu_t
             if "silk_" + side in gb:
                 log("Шелкография " + suffix)
@@ -232,14 +277,12 @@ def build(step_path, gerber_dir, out_path, name, opt, log):
                 silk = clean(geo.common(silk, plane2d), opt["arc_split_deg"]) if silk is not None else None
                 t = opt["silk_thickness_mm"]
                 z0 = z_silk if up > 0 else z_silk - t
-                add_layer("Silk_" + suffix, silk, z0, t, colors["Silk"], up,
-                          as_surface=opt.get("silk_mode", "surface") == "surface")
+                add_layer("Silk_" + suffix, silk, z0, t, colors["Silk"], up, as_surface)
 
         log("Сборка итогового STEP")
-        board_rgb = opt.get("board_color")          # None = цвет как в Altium
         step_merge.merge(step_path, layers, out_path, name,
                          single_rep=opt["single_object"], drop_curves=not opt["keep_component_curves"],
-                         board_rep=rep, board_rgb=tuple(board_rgb) if board_rgb else None,
+                         board_rep=rep, board_rgb=tuple(board_rgb) if board_rgb else None, drop_rep=drop_rep,
                          round_numbers=opt.get("round_numbers", True))
         thickness = zt - zb
         log("Готово: %s (%.1f МБ), толщина платы %.2f мм" % (out_path, os.path.getsize(out_path) / 1e6, thickness))
@@ -265,8 +308,24 @@ def altium_stage(x2, project, pcb, work, opt, log):
     """Этап 1: выгрузка STEP и Gerber из Altium во временную папку work."""
     log("Выгрузка из Altium (окно Altium откроется и закроется само)")
     libs = model_libraries(project, opt, log)
-    return altium_export.run(x2, project, pcb, work, copper=opt["copper"],
+    return altium_export.run(x2, project, pcb, work, copper=copper_mode(opt) != "none",
                              timeout=opt["altium_timeout_s"], log=log, libs=libs)
+
+
+COPPER_MODES = ("none", "open", "all")
+
+
+def copper_mode(opt):
+    """Режим меди из opt["copper"]: старые settings.json хранят true/false (true = вся медь)."""
+    v = opt.get("copper")
+    if v is True:
+        return "all"
+    return v if v in COPPER_MODES else "none"
+
+
+def lighter(rgb, k=0.25):
+    """Цвет rgb, осветлённый на долю k (медь под маской видна светлее платы)."""
+    return [c + (1.0 - c) * k for c in rgb]
 
 
 def board_name(pcb):
@@ -425,9 +484,13 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
     return results
 
 
+# режим меди в имени файла (без меди — как раньше): ПЛАТА_Cu-open_214.step
+COPPER_SUFFIX = {"none": "", "open": "_Cu-open", "all": "_Cu-all"}
+
+
 def output_paths(out_dir, board, opt):
     """Пути результатов по выбранным форматам: {"214": ..., "242": ..., "prt": ...}."""
-    base = os.path.join(out_dir, opt["output_name"].format(board=board))
+    base = os.path.join(out_dir, opt["output_name"].format(board=board)) + COPPER_SUFFIX[copper_mode(opt)]
     names = {"214": base + "_214.step", "242": base + "_242.step", "prt": base + ".prt"}
     return {f: names[f] for f in opt.get("formats", ["214"]) if f in names}
 
@@ -439,7 +502,8 @@ def build_formats(step, gdir, out_dir, board, opt, log, work):
     if not targets:
         raise RuntimeError("Не выбран ни один формат")
     p214 = targets.get("214") or os.path.join(work, board + "_214.step")
-    res = build(step, gdir, p214, board, opt, log)
+    # via пишет скрипт Altium в папку выгрузки (work); при отладке через --step файла нет
+    res = build(step, gdir, p214, board, opt, log, altium_export.read_vias(os.path.join(work, "vias.txt")))
     paths = [p214] if "214" in targets else []
     if "242" in targets:
         step_merge.to_ap242(p214, targets["242"])
@@ -454,7 +518,7 @@ def build_formats(step, gdir, out_dir, board, opt, log, work):
         except Exception as e:
             # STEP уже готовы — не теряем их из-за NX
             if not paths:
-                keep = os.path.join(out_dir, board + "_214.step")
+                keep = output_paths(out_dir, board, dict(opt, formats=["214"]))["214"]
                 shutil.copyfile(p214, keep)
                 paths.append(keep)
                 log("PRT не получился, сохранён STEP AP214: " + keep)
@@ -469,13 +533,14 @@ def main():
     ap.add_argument("--step", help="готовый STEP из Altium (вместо --project)")
     ap.add_argument("--gerber", help="папка Gerber (вместе с --step)")
     ap.add_argument("--out", help="папка или файл результата")
-    ap.add_argument("--copper", action="store_true")
+    ap.add_argument("--copper", nargs="?", const="all", choices=COPPER_MODES,
+                    help="медь: none, open (открытая), all (и под маской); без значения — all")
     ap.add_argument("--board-color", help="цвет платы r,g,b (0..1), например 0.05,0.2,0.55")
     ap.add_argument("--formats", default="214", help="через запятую: 214,242,prt")
     ap.add_argument("--silk", choices=["surface", "solid"], default="surface")
     a = ap.parse_args()
     opt = dict(DEFAULTS)
-    opt["copper"] = a.copper
+    opt["copper"] = a.copper or "none"
     opt["formats"] = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
     opt["silk_mode"] = a.silk
     if a.board_color:

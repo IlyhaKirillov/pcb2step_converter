@@ -1,7 +1,8 @@
 {
   "_comment": "Общие требования команды к STEP. Лежит рядом с pcb_step_plus.exe. Поменяли здесь — поменялось у всех, кому разослали этот файл.",
   "silk_thickness_mm": 0.03,
-  "copper": false,
+  "_copper": "медь внешних слоёв по умолчанию: \"none\" — нет, \"open\" — открытая (площадки), \"all\" — и под маской. В окне можно выбрать другую, она запоминается.",
+  "copper": "none",
   "copper_thickness_mm": 0.035,
   "single_object": true,
   "keep_component_curves": false,
@@ -9,13 +10,18 @@
   "colors": {
     "Silk": [1.0, 1.0, 1.0],
     "Pads": [0.85, 0.68, 0.25],
-    "Traces": [0.16, 0.50, 0.24]
+    "Traces": [0.16, 0.50, 0.24],
+    "Holes": [0.08, 0.08, 0.08]
   },
+  "_traces_lighten": "медь под маской = цвет платы, осветлённый на эту долю (0..1); Traces — если цвет платы не найден",
+  "traces_lighten": 0.35,
+  "_via_cut_min_mm": "переходные отверстия (via) от стольких мм вырезаются в теле платы; мельче — тёмная точка Holes в меди",
+  "via_cut_min_mm": 1.0,
   "_output_name": "основа имени файла; формат дописывается сам: {board}_214.step, {board}_242.step, {board}.prt",
   "output_name": "{board}",
   "_formats": "форматы по умолчанию: \"214\", \"242\", \"prt\" (PRT — только на компьютере с NX и доступной лицензией)",
   "formats": ["214"],
-  "_silk_mode": "\"surface\" — шелкография поверхностью (файл в разы легче), \"solid\" — телом толщиной silk_thickness_mm",
+  "_silk_mode": "\"surface\" — шелкография и медь поверхностью (файл в разы легче), \"solid\" — телом толщиной silk_thickness_mm / copper_thickness_mm",
   "silk_mode": "surface",
   "round_numbers": true,
   "nx_dir": "",
