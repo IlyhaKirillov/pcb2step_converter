@@ -5,7 +5,7 @@
 # Совместимо с Windows PowerShell 5.1.
 
 param(
-    [string]$Version = "v1.5",
+    [string]$Version = "v1.5.1",
     [switch]$SkipInstall
 )
 $ErrorActionPreference = "Stop"

@@ -520,6 +520,22 @@ def handle_dialogs(seen, log):
     return None
 
 
+def _read_log(path, tries=1):
+    """Прочитать журнал скрипта. Altium перезаписывает его целиком после каждого шага
+    (SaveToFile) и на это время держит файл занятым -> PermissionError. Возвращает None,
+    если файла нет или он занят все tries попыток (с паузой 0.5 с)."""
+    for i in range(tries):
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode("mbcs", errors="replace").replace("\r\n", "\n")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if i + 1 < tries:
+                time.sleep(0.5)
+    return None
+
+
 def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=print, libs=()):
     """Выгрузить STEP и Gerber. Возвращает (путь_к_step, папка_gerber)."""
     # путь с прямыми слешами (D:/...) Altium не сопоставляет с платой в OutJob -> 0 файлов
@@ -540,6 +556,8 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     proc = subprocess.Popen('"%s" %s' % (x2_exe, arg))
     t0 = time.time()
     seen = set()
+    log_stamp = None        # (размер, время записи) журнала при прошлом чтении
+    txt = ""
     dialogs = []            # окна Altium за время выгрузки — для текста ошибки по таймауту
 
     def dlog(msg):
@@ -552,18 +570,27 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
         if err:
             raise RuntimeError("Altium показал ошибку и остановился:\n%s\n\n"
                                "Нажмите OK в окне Altium и закройте его без сохранения." % err)
-        if os.path.exists(log_path):
-            with open(log_path, encoding="mbcs", errors="replace") as f:
-                txt = f.read()
-            if "finish" in txt and proc.poll() is not None:
-                break
+        # журнал открываем, только когда он изменился: реже совпадаем с записью из Altium
+        try:
+            st = os.stat(log_path)
+            stamp = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        if stamp and stamp != log_stamp:
+            new = _read_log(log_path)
+            if new is not None:             # занят — прочитаем через секунду
+                txt, log_stamp = new, stamp
+        if "finish" in txt and proc.poll() is not None:
+            break
         if proc.poll() is not None and time.time() - t0 > 30 and not altium_running():
             break
     else:
         # частая причина — окно Altium, которое ждёт ответа (например, у другой версии AD)
         raise TimeoutError("Altium не закончил выгрузку за %d с" % timeout +
                            ("\n\nОкна Altium за это время:\n" + "\n".join(dialogs[-5:]) if dialogs else ""))
-    txt = open(log_path, encoding="mbcs", errors="replace").read() if os.path.exists(log_path) else ""
+    final = _read_log(log_path, tries=10)
+    if final is not None:
+        txt = final
     if "ERROR" in txt or "finish" not in txt:
         raise RuntimeError("Altium сообщил об ошибке:\n" + txt)
     steps = glob.glob(os.path.join(out_dir, "**", "*.step"), recursive=True) + \
