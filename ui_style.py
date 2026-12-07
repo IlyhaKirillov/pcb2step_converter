@@ -136,6 +136,15 @@ def apply_style(root, asset):
     s.map("Horizontal.TScrollbar", background=[("active", c["blue"]), ("pressed", c["blue_dark"])],
           lightcolor=[("active", c["blue"])], darkcolor=[("active", c["blue"])])
 
+    # вкладки (окно правил Резонита): выбранная — синяя с белым текстом, остальные — светлые
+    s.configure("Card.TNotebook", background=c["card"], bordercolor=c["line"], lightcolor=c["card"],
+                darkcolor=c["card"], tabmargins=(0, 0, 0, 0))
+    s.configure("Card.TNotebook.Tab", background="#E8EFF6", foreground=c["text"], bordercolor=c["line"],
+                lightcolor="#E8EFF6", darkcolor="#E8EFF6", padding=(10, 5), font=(FONT, 9))
+    s.map("Card.TNotebook.Tab", background=[("selected", c["blue_dark"]), ("active", c["select"])],
+          foreground=[("selected", "white")], lightcolor=[("selected", c["blue_dark"])],
+          darkcolor=[("selected", c["blue_dark"])], font=[("selected", (FONT, 9, "bold"))])
+
     # строка таблицы без значка раскрытия «дерева»: в первой колонке только образец цвета и имя платы
     s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
         ("Treeitem.image", {"side": "left", "sticky": ""}),
@@ -182,6 +191,57 @@ def card(parent, title=None, help_text=None, help_factory=None):
     content.pack(fill="both", expand=True)
     content.head = head            # сюда можно добавить кнопки справа от заголовка
     return outer, content
+
+
+class NavBar(tk.Frame):
+    """Левая панель с разделами программы (тёмно-синяя, как шапка). Выбранный пункт — светлее и с
+    оранжевой полосой слева. on_select(ключ) вызывается при щелчке по другому пункту."""
+    BG = "#124E80"           # чуть темнее синего шапки, чтобы панель отделялась
+    ACTIVE = "#1B6FB0"
+    HOVER = "#165E98"
+
+    def __init__(self, parent, on_select, width=176):
+        super().__init__(parent, bg=self.BG, width=width)
+        self.pack_propagate(False)
+        self.on_select = on_select
+        self.items = {}
+        self.current = None
+        tk.Frame(self, height=14, bg=self.BG).pack(fill="x")
+
+    def add(self, key, title, subtitle):
+        row = tk.Frame(self, bg=self.BG, cursor="hand2")
+        row.pack(fill="x", pady=1)
+        bar = tk.Frame(row, width=4, bg=self.BG)
+        bar.pack(side="left", fill="y")
+        txt = tk.Frame(row, bg=self.BG)
+        txt.pack(side="left", fill="x", padx=(14, 8), pady=9)
+        t = tk.Label(txt, text=title, bg=self.BG, fg="white", font=(FONT, 11, "bold"), anchor="w")
+        t.pack(fill="x")
+        s = tk.Label(txt, text=subtitle, bg=self.BG, fg="#B9D3EA", font=(FONT, 8), anchor="w")
+        s.pack(fill="x")
+        parts = (row, txt, t, s)
+        self.items[key] = (parts, bar)
+        for w in parts:
+            w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))
+            w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
+            w.bind("<Leave>", lambda e, k=key: self._paint(k))
+
+    def _paint(self, key, hover=False):
+        parts, bar = self.items[key]
+        active = key == self.current
+        bg = self.ACTIVE if active else (self.HOVER if hover else self.BG)
+        for w in parts:
+            w.configure(bg=bg)
+        bar.configure(bg=BRT["orange"] if active else bg)
+
+    def select(self, key, notify=False):
+        if key == self.current:
+            return
+        self.current = key
+        for k in self.items:
+            self._paint(k)
+        if notify:
+            self.on_select(key)
 
 
 class Header(tk.Canvas):

@@ -48,6 +48,7 @@ DEFAULTS = {
     "altium_timeout_s": 900,
     "update_models": True,          # обновить 3D-модели из библиотек перед выгрузкой STEP
     "models_library": "",           # библиотека .PcbLib с приоритетом (например, BRT_Components)
+    "gerber_paste": False,          # вкладка Gerber: добавить слои пасты (для трафарета)
 }
 
 
@@ -345,6 +346,51 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
             pool.submit(build_job, i, project, board, step, gdir, work, blog, jopt)
     finally:
         pool.shutdown(wait=True)
+    return results
+
+
+def production_dir(project, board, out):
+    """Папка Gerber платы: <out>\\<плата>_Gerber или, если папка не задана,
+    <папка проекта>\\Production\\<плата>_Gerber. Суффикс — чтобы папка не путалась с папкой проекта
+    с тем же именем (выгрузка рядом с проектами, например в GitFiles)."""
+    return os.path.join(out or os.path.join(os.path.dirname(os.path.abspath(project)), "Production"),
+                        board + "_Gerber")
+
+
+def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
+    """Gerber и сверловка для производства по очереди для каждой платы (вкладка «Gerber»).
+    Сборки STEP нет — только Altium и обработка файлов (gerber_prod). Ошибка одной платы не
+    останавливает остальные. status(i, state, info): "altium", "done" (info — результат), "error".
+    Возвращает для каждой платы результат gerber_prod.finish или {"error": текст}."""
+    import gerber_prod
+    x2 = _altium_exe(opt)
+    results = [None] * len(jobs)
+    for i, (project, pcb) in enumerate(jobs):
+        board = board_name(pcb)
+        blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+        if i > 0 and not _wait_altium_closed():
+            results[i] = {"error": "Altium не закрылся после предыдущей платы — выгрузка пропущена"}
+            status(i, "error", results[i]["error"])
+            continue
+        status(i, "altium")
+        work = tempfile.mkdtemp(prefix="pcb_step_plus_gerber_")
+        try:
+            stack = altium_export.pcb_stack(pcb)
+            codes = altium_export.prod_plot_codes(stack, paste=opt.get("gerber_paste", False))
+            blog("Выгрузка Gerber и сверловки из Altium (окно Altium откроется и закроется само)")
+            src = altium_export.run_production(x2, project, pcb, work, codes,
+                                               timeout=opt["altium_timeout_s"], log=blog)
+            results[i] = gerber_prod.finish(src, production_dir(project, board, out), board, stack, blog)
+            blog("Готово: " + results[i]["zip"])
+            for w in results[i]["warnings"]:
+                blog("ВНИМАНИЕ: " + w)
+            status(i, "done", results[i])
+        except Exception as e:
+            blog(traceback.format_exc())
+            results[i] = {"error": str(e)}
+            status(i, "error", str(e))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     return results
 
 
