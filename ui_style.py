@@ -277,6 +277,95 @@ class Header(tk.Canvas):
             x -= 25
 
 
+class AsmView(tk.Frame):
+    """Раздел Assembly, панель справа: готовый HTML выбранной платы — картинка сверху/снизу,
+    компоненты без 3D-модели, предупреждение, если плата изменена после выгрузки, кнопки.
+    on_open() / on_folder() — открыть HTML / его папку (решает окно: какая плата выбрана)."""
+
+    def __init__(self, parent, on_open, on_folder):
+        super().__init__(parent, bg=BRT["card"])
+        self.side = "top"
+        self.info = None
+        self._photo = None
+        self.title = tk.Label(self, bg=BRT["card"], fg=BRT["text"], font=(FONT, 11, "bold"), anchor="w")
+        self.title.pack(fill="x")
+        self.warn = tk.Label(self, bg=BRT["card"], fg="#b35c00", font=(FONT, 9, "bold"), anchor="w",
+                             justify="left")
+        self.warn.pack(fill="x")
+        self.sides = tk.Frame(self, bg=BRT["card"])
+        self.sides.pack(fill="x", pady=(6, 4))
+        self.b_side = {}
+        for key, text in (("top", "Сверху"), ("bottom", "Снизу")):
+            b = ttk.Button(self.sides, text=text, width=9, command=lambda k=key: self.set_side(k))
+            b.pack(side="left", padx=(0, 6))
+            self.b_side[key] = b
+        self.canvas = tk.Canvas(self, bg=BRT["card"], highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", lambda e: self.redraw())
+        self.note = tk.Label(self, bg=BRT["card"], fg=BRT["muted"], font=(FONT, 9), anchor="w", justify="left")
+        self.note.pack(fill="x", pady=(6, 0))
+        self.note.bind("<Configure>", lambda e: self.note.configure(wraplength=max(e.width - 4, 100)))
+        self.warn.bind("<Configure>", lambda e: self.warn.configure(wraplength=max(e.width - 4, 100)))
+        self.btns = tk.Frame(self, bg=BRT["card"])
+        self.btns.pack(fill="x", pady=(10, 0))
+        ttk.Button(self.btns, text="Открыть в браузере", style="Blue.TButton", command=on_open).pack(side="left")
+        ttk.Button(self.btns, text="Открыть папку", command=on_folder).pack(side="left", padx=6)
+
+    def show(self, board, info=None, text="", warn=""):
+        """board — имя платы или None; info — assembly.read_summary или None (тогда text — почему нет)."""
+        self.info = info
+        self.title.configure(text=board or "")
+        self.warn.configure(text=warn)
+        if warn:                                 # пустая строка предупреждения не занимает места
+            self.warn.pack(fill="x", after=self.title)
+        else:
+            self.warn.pack_forget()
+        if not info:
+            self.sides.pack_forget()
+            self.btns.pack_forget()
+            self.note.configure(text="")
+        else:
+            self.sides.pack(fill="x", pady=(6, 4), before=self.canvas)
+            self.btns.pack(fill="x", pady=(10, 0), after=self.note)
+            nm = info["no_model"]
+            if not info["models"]:
+                note = "В файле нет картинок компонентов: Altium не выгрузил STEP."
+            elif nm:
+                note = "Нет 3D-модели (%d): %s" % (len(nm), ", ".join(nm[:30]) + (" …" if len(nm) > 30 else ""))
+            else:
+                note = "3D-модели есть у всех компонентов."
+            self.note.configure(text=note)
+        self.empty_text = text if not info else ""
+        if not board:
+            self.empty_text = "Выберите плату в списке"
+        self.set_side(self.side)
+
+    def set_side(self, side):
+        self.side = side
+        for k, b in self.b_side.items():
+            b.configure(style="Blue.TButton" if k == side else "TButton")
+        self.redraw()
+
+    def redraw(self):
+        from PIL import Image, ImageTk
+        c = self.canvas
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 50 or h < 50:
+            return
+        if not self.info:
+            c.create_text(w / 2, h / 2, text=self.empty_text, fill=BRT["muted"], font=(FONT, 10),
+                          justify="center", width=w - 20)
+            return
+        img = self.info[self.side]
+        k = min(w / img.width, h / img.height)
+        size = (max(1, int(img.width * k)), max(1, int(img.height * k)))
+        bg = Image.new("RGBA", size, BRT["card"])
+        bg.alpha_composite(img.resize(size, Image.LANCZOS))
+        self._photo = ImageTk.PhotoImage(bg.convert("RGB"), master=c)   # ссылку держим, иначе Tk её выгрузит
+        c.create_image(w / 2, h / 2, image=self._photo)
+
+
 class StackView(tk.Canvas):
     """Предпросмотр стека слоёв выбранной платы: слои сверху вниз с подписями толщин.
 

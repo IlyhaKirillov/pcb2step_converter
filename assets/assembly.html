@@ -1,0 +1,1579 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сборка платы — PCB 2 STEP Converter</title>
+<!--
+  Помощник для ручной пайки (раздел Assembly программы PCB 2 STEP Converter, Bauman Racing Team).
+  Один файл: данные платы и картинки внутри, интернет не нужен. Прогресс хранится в браузере
+  (localStorage) и сохраняется в файл (меню «…»).
+-->
+<style>
+:root {
+  --bg: #0D1824; --panel: #132233; --panel2: #1A2E44; --line: #27405C; --text: #E6EDF5; --muted: #8DA2B8;
+  --blue: #4091D0; --blue-dark: #17619E; --orange: #F8A837; --orange-dark: #E8962A;
+  --green: #3FB950; --skip: #8B98A8; --red: #F06A6A; --sel: rgba(248,168,55,.18); --inl: rgba(64,145,208,.16);
+}
+body.light {
+  --bg: #EEF2F6; --panel: #FFFFFF; --panel2: #F3F6FA; --line: #D3DDE7; --text: #1E2A38; --muted: #66788C;
+  --green: #1A7F37; --skip: #7A8796; --red: #D32F2F; --sel: rgba(248,168,55,.24); --inl: rgba(64,145,208,.13);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 14px "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+button, select, input { font: inherit; color: inherit; }
+button { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; padding: 5px 11px;
+  cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--blue); }
+button.on { background: var(--blue-dark); border-color: var(--blue); color: #fff; }
+button.main { background: var(--orange); border-color: var(--orange); color: #1B1B1B; font-weight: 600; }
+button.main:hover { background: var(--orange-dark); }
+button:disabled { opacity: .45; cursor: default; }
+select, input[type=search], input[type=number], input[type=text] { background: var(--bg); border: 1px solid var(--line);
+  border-radius: 7px; padding: 5px 8px; outline: none; }
+select:focus, input:focus { border-color: var(--blue); }
+a { color: var(--blue); }
+kbd { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font-family: Consolas, monospace; font-size: 12px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 7px 7px 0; }
+.muted { color: var(--muted); }
+.mono { font-family: Consolas, monospace; font-weight: 700; }
+
+/* шапка: синяя в обеих темах (цвет BRT) */
+header { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 14px; color: #fff;
+  background: linear-gradient(90deg, var(--blue-dark), #12507F); border-bottom: 3px solid var(--orange); }
+header button { background: rgba(255,255,255,.10); border-color: rgba(255,255,255,.22); color: #fff; }
+header button:hover { border-color: #fff; }
+header button.on { background: rgba(255,255,255,.28); border-color: #fff; }
+header img { height: 34px; }
+.title { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.title b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title span { font-size: 12px; color: #C9DBEE; }
+.prog { display: flex; align-items: center; gap: 8px; }
+.bar { width: 150px; height: 8px; border-radius: 4px; background: rgba(255,255,255,.18); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--orange); transition: width .2s; }
+.spacer { flex: 1; }
+.kit { display: inline-flex; align-items: center; gap: 4px; }
+.kit span { min-width: 80px; text-align: center; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.ico { width: 34px; padding: 5px 0; text-align: center; font-size: 15px; }
+.menu { position: relative; }
+.pop { display: none; position: absolute; right: 0; top: 40px; z-index: 20; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 9px; padding: 6px; min-width: 270px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.menu.open .pop { display: block; }
+.pop button { display: flex; justify-content: space-between; gap: 16px; width: 100%; text-align: left; border: none;
+  background: none; padding: 8px 10px; color: var(--text); }
+.pop button:hover { background: var(--panel2); }
+.pop button kbd { color: var(--muted); }
+.pop hr { border: none; border-top: 1px solid var(--line); margin: 4px 0; }
+
+main { display: flex; height: calc(100% - 56px); }
+aside { width: 460px; min-width: 300px; max-width: 75vw; display: flex; flex-direction: column; background: var(--panel); }
+#split { width: 5px; cursor: col-resize; background: var(--line); flex: none; }
+#split:hover, #split.drag { background: var(--blue); }
+.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px 10px 0; }
+.tabs button { padding: 8px; font-weight: 600; }
+.tools { padding: 10px; display: flex; flex-direction: column; gap: 7px; border-bottom: 1px solid var(--line); }
+.tools input[type=search] { width: 100%; padding: 8px 10px; }
+.row { display: flex; gap: 6px; align-items: center; }
+.row select { flex: 1; min-width: 0; }
+.row label { display: flex; align-items: center; gap: 5px; color: var(--muted); white-space: nowrap; cursor: pointer; }
+#cnt { font-size: 12px; }
+#pane { flex: 1; overflow: auto; position: relative; }
+.empty { color: var(--muted); padding: 24px; text-align: center; }
+
+/* таблицы BOM и Parts */
+.tbl { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 13px; }
+.tbl th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; padding: 7px 8px;
+  border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; white-space: nowrap; }
+.tbl th.s { cursor: pointer; }
+.tbl th.s:hover { color: var(--text); }
+.tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+.tbl tr { cursor: pointer; }
+.tbl tbody tr:hover td { background: var(--panel2); }
+.tbl tr.inl td { background: var(--inl); }
+.tbl tr.sel td, .tbl tr.cur td { background: var(--sel); }
+.tbl tr.sel td:first-child, .tbl tr.cur td:first-child { box-shadow: inset 3px 0 var(--orange); }
+.tbl tr.done td { color: var(--muted); }
+.tbl td.w { white-space: normal; min-width: 160px; max-width: 260px; }
+.tbl td.r, .tbl th.r { text-align: right; }
+.tbl td.c, .tbl th.c { text-align: center; }
+.warn { color: var(--orange); cursor: help; }
+.mini { width: 46px; height: 4px; background: var(--bg); border-radius: 2px; overflow: hidden; margin-top: 4px; }
+.mini i { display: block; height: 100%; background: var(--green); }
+.go { padding: 1px 8px; font-size: 12px; }
+.ok { color: var(--green); font-weight: 700; }
+.sk { color: var(--skip); }
+.tag { display: inline-block; border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; font-size: 11px; color: var(--muted); }
+.tag.t { border-color: var(--orange); color: var(--orange); }
+
+/* Guide: карточка позиции */
+.guide { padding: 12px 14px 30px; }
+.nav { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.nav span { flex: 1; text-align: center; color: var(--muted); font-size: 13px; }
+.big { font-size: 28px; font-weight: 700; line-height: 1.1; margin: 4px 0; word-break: break-word; }
+.pat { font-family: Consolas, monospace; color: var(--muted); margin-bottom: 8px; word-break: break-all; }
+.kv { color: var(--muted); font-size: 13px; margin: 3px 0; }
+.kv b { color: var(--text); font-weight: 500; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.chip { border: 1px solid var(--line); border-radius: 20px; padding: 1px 9px; font-size: 12px; color: var(--muted); }
+.chip.o { border-color: var(--orange); color: var(--orange); }
+.gbar { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; margin: 10px 0 4px; }
+.gbar i { display: block; height: 100%; background: var(--green); }
+.des { margin-top: 10px; display: grid; grid-template-columns: 26px 1fr auto 1.4fr auto; gap: 6px 8px; align-items: center; }
+.des .i { width: 22px; height: 22px; border-radius: 50%; background: var(--bg); color: var(--muted);
+  font-size: 12px; display: flex; align-items: center; justify-content: center; }
+.des .i.cur { background: var(--orange); color: #1B1B1B; font-weight: 700; }
+.des .d { font-family: Consolas, monospace; font-weight: 700; font-size: 15px; cursor: pointer; }
+.des .d:hover { color: var(--orange); }
+.des .st { border: 1px dashed var(--line); border-radius: 7px; padding: 6px; text-align: center; color: var(--muted); cursor: pointer; }
+.des .st:hover { border-color: var(--blue); }
+.des .st.ok { border: 1px solid var(--green); background: rgba(63,185,80,.15); color: var(--green); font-weight: 600; }
+.des .st.sk { border: 1px solid var(--skip); color: var(--skip); }
+.acts { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+
+#views { flex: 1; display: flex; min-width: 0; position: relative; }
+.view { flex: 1; position: relative; min-width: 0; border-left: 1px solid var(--line); }
+.view:first-child { border-left: none; }
+.view canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.view canvas.drag { cursor: grabbing; }
+.view canvas.ov { pointer-events: none; }
+.vlabel { position: absolute; left: 10px; top: 8px; background: var(--panel); opacity: .88; border: 1px solid var(--line);
+  border-radius: 6px; padding: 2px 9px; font-size: 12px; color: var(--muted); pointer-events: none; }
+#tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 7px; padding: 5px 9px; font-size: 12px; display: none; z-index: 30; max-width: 320px; }
+#toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; display: none; z-index: 50; }
+
+/* окна: настройки и справка */
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center;
+  justify-content: center; z-index: 40; }
+.modal.open { display: flex; }
+.modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; width: min(680px, 94vw);
+  max-height: 88vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+.mh { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.mh h3 { margin: 0; flex: 1; font-size: 18px; }
+.mb { padding: 6px 18px 18px; overflow: auto; line-height: 1.5; }
+.mb h4 { margin: 16px 0 6px; color: var(--orange); font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+.line { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.line input[type=text] { width: 220px; }
+.line input[type=number] { width: 80px; }
+.chk { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
+.pref { display: grid; grid-template-columns: 110px repeat(3, 30px); gap: 4px 6px; align-items: center; margin: 8px 0; }
+.pref button { padding: 2px 0; }
+.htabs { display: flex; gap: 6px; padding: 10px 18px 0; flex-wrap: wrap; }
+.keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; align-items: baseline; }
+@media (max-width: 1350px) { .title span, #ptxt { display: none; } .bar { width: 90px; } header { gap: 8px; } }
+@media (max-width: 1100px) { #showall { display: none; } aside { width: 380px; } }
+</style>
+</head>
+<body>
+<header>
+  <img id="logo" alt="BRT">
+  <div class="title"><b id="bname"></b><span id="bsub"></span></div>
+  <div class="prog"><div class="bar"><i id="pbar"></i></div><span id="ptxt"></span></div>
+  <div class="spacer"></div>
+  <div class="seg" id="modes" title="Вид: 2D, 2D и 3D рядом, только 3D (клавиша V)">
+    <button data-m="2d">2D</button><button data-m="2d3d">2D+3D</button><button data-m="3d">3D</button>
+  </div>
+  <div class="seg" id="sides" title="Какую сторону показывать в 2D (клавиша T)">
+    <button data-s="top">Верх</button><button data-s="bottom">Низ</button><button data-s="both">Обе</button>
+  </div>
+  <button id="showall" title="Показать модели всех компонентов, а не только запаянных (клавиша A)">Все компоненты</button>
+  <div class="kit" title="Номер платы, если паяете несколько одинаковых. У каждой свой прогресс. «+» на последней — добавить плату">
+    <button id="kprev">−</button><span id="ktxt"></span><button id="knext">+</button>
+  </div>
+  <button class="ico" id="rot" title="Повернуть 2D на 90° (R). На любой угол — Shift + перетаскивание">⟳</button>
+  <button class="ico" id="fit" title="Вписать плату в окно (F)">⛶</button>
+  <button class="ico" id="bset" title="Настройки">⚙</button>
+  <button class="ico" id="bhelp" title="Справка: управление и клавиши (?)">?</button>
+  <div class="menu" id="menu">
+    <button class="ico" id="mbtn" title="Прогресс и файлы">⋯</button>
+    <div class="pop">
+      <button id="msave">Сохранить прогресс в файл…</button>
+      <button id="mload">Загрузить прогресс из файла…</button>
+      <hr>
+      <button id="mundo">Отменить последнее действие <kbd>Ctrl+Z</kbd></button>
+      <button id="mreset">Сбросить отметки этой платы…</button>
+      <button id="mall">Начать заново (все платы)…</button>
+      <hr>
+      <button id="mtour">Как пользоваться</button>
+    </div>
+  </div>
+  <input type="file" id="file" accept=".json" hidden>
+</header>
+<main>
+  <aside id="aside">
+    <div class="tabs" id="tabs">
+      <button data-tab="bom" title="Все позиции таблицей (клавиша 1)">BOM</button>
+      <button data-tab="guide" title="Текущая позиция: что паять и где (клавиша 2)">Guide</button>
+      <button data-tab="parts" title="Все компоненты по одному (клавиша 3)">Parts</button>
+    </div>
+    <div class="tools" id="tools">
+      <input type="search" id="q" placeholder="Поиск: обозначение, номинал, корпус, производитель…">
+      <div class="row">
+        <select id="fside"><option value="all">Обе стороны</option><option value="top">Верх</option><option value="bottom">Низ</option></select>
+        <select id="ftype"><option value="all">SMD и THT</option><option value="smd">SMD</option><option value="tht">THT</option></select>
+        <select id="sort" title="Порядок позиций (в Guide — порядок перехода к следующей)">
+          <option value="order">Сначала низкие</option>
+          <option value="prefix">По префиксам</option>
+          <option value="count">По количеству</option>
+          <option value="value">По номиналу</option>
+        </select>
+      </div>
+      <div class="row"><label><input type="checkbox" id="hide"> Скрыть готовые</label><span class="spacer"></span><span id="cnt" class="muted"></span></div>
+    </div>
+    <div id="pane"></div>
+  </aside>
+  <div id="split" title="Потяните, чтобы изменить ширину"></div>
+  <section id="views"></section>
+</main>
+<div id="tip"></div>
+<div id="toast"></div>
+
+<div class="modal" id="mset"><div class="box">
+  <div class="mh"><h3>Настройки</h3><button data-close>Закрыть</button></div>
+  <div class="mb" id="setbody"></div>
+</div></div>
+
+<div class="modal" id="mhelp"><div class="box">
+  <div class="mh"><h3>Справка</h3><button data-close>Понятно</button></div>
+  <div class="htabs" id="htabs">
+    <button data-h="start">Как пользоваться</button><button data-h="mouse">Мышь</button>
+    <button data-h="keys">Клавиши</button><button data-h="files">Прогресс и файлы</button>
+  </div>
+  <div class="mb">
+    <div data-hp="start">
+      <h4>Порядок работы</h4>
+      Слева три вкладки. <b>BOM</b> — все позиции таблицей: номинал, корпус, тип, сторона, ссылки «Купить» и
+      «Даташит». <b>Guide</b> — текущая позиция крупно: что паять, сколько и где. <b>Parts</b> — все компоненты
+      по одному, кнопка ▶ показывает компонент на плате.<br><br>
+      Выберите позицию — на плате подсветятся площадки и места всех её компонентов с номерами: в 3D на обеих
+      сторонах, в 2D — на выбранной стороне (Верх, Низ, Обе). Текущий компонент обведён ярче.<br><br>
+      Запаяли — нажмите «Не запаян» напротив обозначения (станет «✓ Запаян») или <kbd>Пробел</kbd>: отметит
+      текущий и перейдёт к следующему. На плате появится модель компонента. Компонент не ставится —
+      «Пропустить» или <kbd>S</kbd>. Ошиблись — <kbd>Ctrl+Z</kbd>.<br><br>
+      Позиция одна на обе стороны: все резисторы одного номинала паяются за один подход. Когда следующий
+      компонент на другой стороне, вид 2D переворачивается сам.
+    </div>
+    <div data-hp="mouse">
+      <h4>2D</h4>
+      Колесо — масштаб, перетаскивание — сдвиг, Shift + перетаскивание — поворот на любой угол.
+      Клик по компоненту — выбрать, двойной клик — отметить запаянным, двойной клик по пустому месту — вписать плату.
+      <h4>3D</h4>
+      Левая кнопка — вращать, правая (или Shift) — сдвиг, колесо — масштаб. Клик и двойной клик — как в 2D,
+      двойной клик по пустому месту — исходный вид.
+      <h4>Списки</h4>
+      Клик по строке BOM — выбрать позицию, двойной клик — открыть её в Guide. В Parts клик по заголовку
+      колонки — сортировка. Ширину левой панели можно менять, потянув за её край.
+    </div>
+    <div data-hp="keys">
+      <div class="keys">
+        <span><kbd>Пробел</kbd> <kbd>Enter</kbd></span><span>отметить текущий компонент запаянным и перейти к следующему</span>
+        <span><kbd>S</kbd></span><span>пропустить текущий (ещё раз — вернуть)</span>
+        <span><kbd>↓</kbd> <kbd>↑</kbd></span><span>следующая / предыдущая позиция</span>
+        <span><kbd>→</kbd> <kbd>←</kbd></span><span>следующий / предыдущий компонент позиции</span>
+        <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></span><span>вкладки BOM, Guide, Parts</span>
+        <span><kbd>/</kbd></span><span>поиск</span>
+        <span><kbd>V</kbd></span><span>вид: 2D → 2D+3D → 3D</span>
+        <span><kbd>T</kbd></span><span>сторона: Верх → Низ → Обе</span>
+        <span><kbd>A</kbd></span><span>все компоненты / только запаянные</span>
+        <span><kbd>R</kbd></span><span>повернуть 2D на 90°</span>
+        <span><kbd>F</kbd></span><span>вписать плату</span>
+        <span><kbd>Ctrl+Z</kbd></span><span>отменить последнее действие</span>
+        <span><kbd>?</kbd></span><span>справка</span>
+        <span><kbd>Esc</kbd></span><span>закрыть окно, сбросить поиск</span>
+      </div>
+      <p class="muted">Буквы работают и в русской раскладке.</p>
+    </div>
+    <div data-hp="files">
+      <h4>Где хранится прогресс</h4>
+      В этом браузере на этом компьютере, сам, после каждой отметки. Закрыть файл и открыть завтра — отметки на месте.
+      Новая выгрузка той же платы из программы прогресс не сбрасывает.
+      <h4>Передать другому</h4>
+      Меню ⋯ → «Сохранить прогресс в файл» — браузер сохранит <i>плата_прогресс.json</i> (обычно в «Загрузки»).
+      У другого человека: открыть тот же HTML, меню ⋯ → «Загрузить прогресс из файла».
+      <h4>Несколько плат</h4>
+      «+» справа от «Плата 1 из 1» добавляет плату, у каждой свой прогресс. Количество и подписи (например,
+      серийные номера) — в настройках ⚙.
+    </div>
+  </div>
+</div></div>
+
+<script>
+"use strict";
+const D = /*__DATA__*/null;
+
+// ---------------------------------------------------------------- данные
+const LINES = D.lines;
+const COMPS = D.comps;
+const [BX0, BY0, BX1, BY1] = D.bounds;
+const KEY = "brt-assembly:" + D.id;
+const CFG_KEY = "brt-assembly:settings";       // настройки вида — общие для всех плат
+const SIDE_NAME = ["Верх", "Низ"];
+
+// порядок обхода внутри позиции: сначала верх, потом низ; на стороне — полосами по 10 мм сверху вниз,
+// змейкой (меньше бегать глазами)
+for (const l of LINES) {
+  const pos = d => { const b = COMPS[d] ? COMPS[d].box : [0, 0, 0, 0]; return [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]; };
+  const side = d => COMPS[d] ? COMPS[d].side : 0;
+  l.des.sort((a, b) => {
+    if (side(a) !== side(b)) return side(a) - side(b);
+    const [ax, ay] = pos(a), [bx, by] = pos(b);
+    const ra = Math.floor((BY1 - ay) / 10), rb = Math.floor((BY1 - by) / 10);
+    if (ra !== rb) return ra - rb;
+    return ra % 2 ? bx - ax : ax - bx;
+  });
+  l.text = (l.des.join(" ") + " " + l.comment + " " + l.pattern + " " + l.desc + " " + l.mfr + " " + l.pn).toLowerCase();
+}
+const PREFIXES = [...new Set(LINES.map(l => l.prefix))].sort();
+
+const imgs = {};
+function loadImg(src) { const im = new Image(); im.onload = draw; im.src = src; return im; }
+imgs.top = loadImg(D.img.top);
+imgs.bottom = loadImg(D.img.bottom);
+const sprites = D.sprites.map(loadImg);
+
+// ---------------------------------------------------------------- состояние
+let S = { kits: [{}], kitNames: [], kit: 0, side: "top", ang: 0, mode: D.mesh ? "2d3d" : "2d", showAll: false,
+          sel: null, cur: null, tab: "guide", sort: "order", fside: "all", ftype: "all", hide: false,
+          psort: ["des", 1] };
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (saved && saved.kits) Object.assign(S, saved);
+} catch (e) {}
+while (S.kits.length < D.kits) S.kits.push({});
+S.kit = Math.min(S.kit, S.kits.length - 1);
+if (!D.mesh) S.mode = "2d";
+if (S.sel != null && !LINES[S.sel]) S.sel = null;
+
+let C = { theme: "dark", labels: true, outlines: false, ghost: false, aside: 460,
+          prefs: ["C", "R", "L", "D", "U", "*"] };
+try { Object.assign(C, JSON.parse(localStorage.getItem(CFG_KEY) || "{}")); } catch (e) {}
+
+function save() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ kits: S.kits, kitNames: S.kitNames, kit: S.kit, side: S.side, ang: S.ang,
+      mode: S.mode, showAll: S.showAll, sel: S.sel, cur: S.cur, tab: S.tab, sort: S.sort, fside: S.fside,
+      ftype: S.ftype, hide: S.hide, psort: S.psort, updated: Date.now() }));
+  } catch (e) { toast("Браузер не дал сохранить прогресс — сохраните его в файл (меню ⋯)"); }
+}
+function saveCfg() { try { localStorage.setItem(CFG_KEY, JSON.stringify(C)); } catch (e) {} }
+
+const st = d => S.kits[S.kit][d] || 0;            // 0 — не запаян, 1 — запаян, 2 — пропущен
+const lineDone = l => l.des.every(d => st(d));
+const lineCount = l => l.des.filter(d => st(d)).length;
+const kitName = i => S.kitNames[i] || "Плата " + (i + 1);
+
+// отметки с историей для «Отменить»: changes — [[обозначение, новое состояние], ...]
+const HIST = [];
+function mark(changes) {
+  const kit = S.kit, prev = changes.map(([d]) => [d, st(d)]);
+  if (changes.every(([d, v]) => st(d) === v)) return;
+  HIST.push({ kit, prev });
+  if (HIST.length > 300) HIST.shift();
+  for (const [d, v] of changes) { if (v) S.kits[kit][d] = v; else delete S.kits[kit][d]; }
+  save();
+}
+function undo() {
+  const h = HIST.pop();
+  if (!h) { toast("Отменять нечего"); return; }
+  S.kit = h.kit;
+  for (const [d, v] of h.prev) { if (v) S.kits[h.kit][d] = v; else delete S.kits[h.kit][d]; }
+  const d = h.prev[0][0];
+  if (COMPS[d]) { S.sel = COMPS[d].line; S.cur = d; }
+  save(); update();
+  toast("Отменено: " + (h.prev.length > 1 ? h.prev.length + " отметок" : d));
+}
+
+// ---------------------------------------------------------------- шапка
+document.getElementById("logo").src = D.logo;
+document.getElementById("bname").textContent = D.board;
+document.getElementById("bsub").textContent = D.project + " · выгружено " + D.date;
+document.title = D.board + " — сборка";
+
+function header() {
+  let n = 0, all = 0;
+  for (const l of LINES) { n += lineCount(l); all += l.des.length; }
+  document.getElementById("pbar").style.width = (all ? 100 * n / all : 0) + "%";
+  document.getElementById("ptxt").textContent = n + " / " + all + (all ? " · " + Math.floor(100 * n / all) + "%" : "");
+  const kt = document.getElementById("ktxt");
+  kt.textContent = S.kitNames[S.kit] ? kitName(S.kit) + " · " + (S.kit + 1) + "/" + S.kits.length
+                                     : "Плата " + (S.kit + 1) + " из " + S.kits.length;
+  kt.title = kitName(S.kit);
+  for (const b of document.querySelectorAll("#sides button")) b.classList.toggle("on", b.dataset.s === S.side);
+  for (const b of document.querySelectorAll("#modes button")) b.classList.toggle("on", b.dataset.m === S.mode);
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.tab === S.tab);
+  document.getElementById("sides").style.display = S.mode === "3d" ? "none" : "";
+  document.getElementById("showall").classList.toggle("on", S.showAll);
+  document.getElementById("mundo").disabled = !HIST.length;
+}
+
+// ---------------------------------------------------------------- списки
+const pane = document.getElementById("pane");
+const qEl = document.getElementById("q");
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+const ncmp = (a, b) => String(a).localeCompare(String(b), "ru", { numeric: true });
+const sidesText = l => l.sides.map(s => SIDE_NAME[s]).join("+");
+
+function prefRank(p) {
+  const i = C.prefs.indexOf(p);
+  return i >= 0 ? i : C.prefs.indexOf("*") >= 0 ? C.prefs.indexOf("*") : C.prefs.length;
+}
+const tht = l => l.type === "tht" ? 1 : 0;
+function sortedLines() {
+  const cmp = {
+    order: (a, b) => tht(a) - tht(b) || a.h - b.h || b.des.length - a.des.length || a.id - b.id,
+    prefix: (a, b) => tht(a) - tht(b) || prefRank(a.prefix) - prefRank(b.prefix) || ncmp(a.prefix, b.prefix) ||
+                      a.h - b.h || ncmp(a.des[0], b.des[0]),
+    count: (a, b) => b.des.length - a.des.length || tht(a) - tht(b) || a.id - b.id,
+    value: (a, b) => ncmp(a.comment, b.comment) || ncmp(a.pattern, b.pattern),
+  }[S.sort] || ((a, b) => a.id - b.id);
+  return LINES.slice().sort(cmp);
+}
+// позиция подходит под фильтры: поиск, сторона (есть компонент на ней), тип
+function lineOk(l) {
+  const q = qEl.value.trim().toLowerCase();
+  if (q && !l.text.includes(q)) return false;
+  if (S.fside !== "all" && !l.sides.includes(S.fside === "top" ? 0 : 1)) return false;
+  if (S.ftype !== "all" && l.type !== S.ftype) return false;
+  return true;
+}
+function visibleLines() {
+  return sortedLines().filter(l => lineOk(l) && (!S.hide || !lineDone(l) || l.id === S.sel));
+}
+
+let scrollSel = true;
+
+function renderPane() {
+  document.getElementById("tools").style.display = S.tab === "guide" ? "none" : "";
+  if (S.tab === "bom") renderBom();
+  else if (S.tab === "parts") renderParts();
+  else renderGuide();
+  const s = pane.querySelector(".sel, .cur");
+  if (s && scrollSel) { s.scrollIntoView({ block: "nearest" }); scrollSel = false; }
+}
+
+function links(l) {
+  return l.shop.map(u => '<a href="' + esc(u) + '" target="_blank" rel="noopener">Купить</a>')
+    .concat(l.doc.map(u => '<a href="' + esc(u) + '" target="_blank" rel="noopener">Даташит</a>')).join(" · ");
+}
+
+function renderBom() {
+  const all = sortedLines(), num = new Map(all.map((l, i) => [l.id, i + 1]));
+  const ls = visibleLines();
+  document.getElementById("cnt").textContent = ls.length + " из " + LINES.length + " позиций";
+  if (!ls.length) { pane.innerHTML = '<div class="empty">' + (LINES.length ? "Ничего не найдено" : "Нет позиций") + "</div>"; return; }
+  let h = '<table class="tbl"><thead><tr><th class="r">#</th><th>⚠</th><th>Comment</th><th>Корпус</th><th class="r">Шт.</th>' +
+          '<th>Готово</th><th>Обозначения</th><th>Тип</th><th>Сторона</th><th class="r">Высота</th>' +
+          "<th>Описание</th><th>Производитель</th><th>Part Number</th><th>Ссылки</th></tr></thead><tbody>";
+  for (const l of ls) {
+    const n = lineCount(l), a = l.des.length;
+    h += '<tr data-id="' + l.id + '" class="' + (l.id === S.sel ? "sel" : "") + (n === a ? " done" : "") + '">' +
+      '<td class="r muted">' + num.get(l.id) + "</td>" +
+      "<td>" + (l.problems.length ? '<span class="warn" title="' + esc(l.problems.join("; ")) + '">⚠</span>' : "") + "</td>" +
+      "<td><b>" + esc(l.comment || "—") + "</b></td><td>" + esc(l.pattern) + "</td>" +
+      '<td class="r">' + a + "</td>" +
+      "<td>" + n + "/" + a + '<div class="mini"><i style="width:' + (100 * n / a) + '%"></i></div></td>' +
+      '<td class="mono w">' + esc(l.des_text) + "</td>" +
+      "<td>" + (l.type === "tht" ? '<span class="tag t">THT</span>' : '<span class="tag">SMD</span>') + "</td>" +
+      "<td>" + sidesText(l) + "</td>" +
+      '<td class="r">' + (l.h ? l.h.toFixed(1) : "") + "</td>" +
+      '<td class="w">' + esc(l.desc) + "</td><td>" + esc(l.mfr) + "</td><td>" + esc(l.pn) + "</td>" +
+      "<td>" + links(l) + "</td></tr>";
+  }
+  pane.innerHTML = h + "</tbody></table>";
+}
+
+function renderGuide() {
+  if (S.sel == null) { pane.innerHTML = '<div class="empty">Выберите позицию во вкладке BOM или на плате</div>'; return; }
+  const l = LINES[S.sel], vis = visibleLines(), k = vis.findIndex(x => x.id === l.id);
+  const n = lineCount(l), a = l.des.length;
+  let h = '<div class="guide"><div class="nav"><button data-nav="-1" title="Предыдущая позиция (↑)">◀</button><span>' +
+          (k >= 0 ? "Позиция " + (k + 1) + " из " + vis.length : "Позиция вне фильтра") +
+          '</span><button data-nav="1" title="Следующая позиция (↓)">▶</button></div>';
+  h += '<div class="chips">' + (l.type === "tht" ? '<span class="chip o">THT</span>' : '<span class="chip">SMD</span>') +
+       '<span class="chip">' + sidesText(l) + '</span><span class="chip">' + a + " на плату</span>" +
+       (l.h ? '<span class="chip">высота ' + l.h + " мм</span>" : "") + "</div>";
+  h += '<div class="big">' + esc(l.comment || "—") + '</div><div class="pat">' + esc(l.pattern) + "</div>";
+  if (l.desc) h += '<div class="kv">' + esc(l.desc) + "</div>";
+  if (l.mfr) h += '<div class="kv">Производитель <b>' + esc(l.mfr) + "</b></div>";
+  if (l.pn) h += '<div class="kv">Part Number <b>' + esc(l.pn) + "</b></div>";
+  const lk = links(l);
+  if (lk) h += '<div class="kv">' + lk + "</div>";
+  if (l.problems.length) h += '<div class="kv warn">⚠ ' + esc(l.problems.join("; ")) + "</div>";
+  h += '<div class="gbar"><i style="width:' + (100 * n / a) + '%"></i></div><div class="kv">Готово ' + n + " из " + a + "</div>";
+  h += '<div class="des">';
+  l.des.forEach((d, i) => {
+    const s = st(d), c = COMPS[d];
+    h += '<div class="i' + (d === S.cur ? " cur" : "") + '">' + (i + 1) + "</div>";
+    h += '<div class="d" data-d="' + esc(d) + '" title="Показать на плате">' + esc(d) + "</div>";
+    h += '<span class="tag">' + (c ? SIDE_NAME[c.side] : "") + "</span>";
+    h += '<div class="st' + (s === 1 ? " ok" : s === 2 ? " sk" : "") + '" data-t="' + esc(d) + '">' +
+         (s === 1 ? "✓ Запаян" : s === 2 ? "Пропущен" : "Не запаян") + "</div>";
+    h += '<button data-k="' + esc(d) + '">' + (s === 2 ? "Вернуть" : "Пропустить") + "</button>";
+  });
+  h += '</div><div class="acts"><button class="main" data-all="1">Все запаяны</button>' +
+       '<button data-clr="1">Сбросить позицию</button></div></div>';
+  pane.innerHTML = h;
+}
+
+const PCOLS = [["des", "Обозн."], ["comment", "Номинал"], ["pattern", "Корпус"], ["side", "Сторона"],
+               ["type", "Тип"], ["st", "✓"]];
+function renderParts() {
+  const q = qEl.value.trim().toLowerCase();
+  const rows = [];
+  for (const d in COMPS) {
+    const c = COMPS[d], l = LINES[c.line];
+    if (q && !(d.toLowerCase().includes(q) || l.text.includes(q))) continue;
+    if (S.fside !== "all" && c.side !== (S.fside === "top" ? 0 : 1)) continue;
+    if (S.ftype !== "all" && l.type !== S.ftype) continue;
+    if (S.hide && st(d) && d !== S.cur) continue;
+    rows.push({ d, c, l, s: st(d) });
+  }
+  const [col, dir] = S.psort;
+  const val = r => col === "des" ? r.d : col === "comment" ? r.l.comment : col === "pattern" ? r.l.pattern :
+                   col === "side" ? r.c.side : col === "type" ? r.l.type : r.s;
+  rows.sort((a, b) => dir * (ncmp(val(a), val(b)) || ncmp(a.d, b.d)));
+  document.getElementById("cnt").textContent = rows.length + " из " + Object.keys(COMPS).length + " компонентов";
+  if (!rows.length) { pane.innerHTML = '<div class="empty">Ничего не найдено</div>'; return; }
+  let h = '<table class="tbl"><thead><tr>' + PCOLS.map(([k, t]) => '<th class="s' + (k === "st" ? " c" : "") +
+          '" data-ps="' + k + '">' + t + (k === col ? (dir > 0 ? " ▲" : " ▼") : "") + "</th>").join("") +
+          "<th></th></tr></thead><tbody>";
+  for (const r of rows) {
+    const cls = r.d === S.cur ? "cur" : r.c.line === S.sel ? "inl" : "";
+    h += '<tr data-p="' + esc(r.d) + '" class="' + cls + (r.s ? " done" : "") + '"><td class="mono">' + esc(r.d) + "</td>" +
+      "<td>" + esc(r.l.comment) + "</td><td>" + esc(r.l.pattern) + "</td><td>" + SIDE_NAME[r.c.side] + "</td>" +
+      "<td>" + r.l.type.toUpperCase() + '</td><td class="c">' +
+      (r.s === 1 ? '<span class="ok" title="Запаян">✓</span>' : r.s === 2 ? '<span class="sk" title="Пропущен">⏭</span>' : "") +
+      '</td><td><button class="go" data-go="' + esc(r.d) + '" title="Показать на плате">▶</button></td></tr>';
+  }
+  pane.innerHTML = h + "</tbody></table>";
+}
+
+pane.addEventListener("click", e => {
+  const t = e.target;
+  if (t.tagName === "A") return;
+  const ps = t.closest("[data-ps]");
+  if (ps) { const k = ps.dataset.ps; S.psort = [k, S.psort[0] === k ? -S.psort[1] : 1]; save(); renderPane(); return; }
+  if (t.dataset.go) { selectComp(t.dataset.go, true); return; }
+  const pr = t.closest("tr[data-p]");
+  if (pr) { selectComp(pr.dataset.p, false); return; }
+  const br = t.closest("tr[data-id]");
+  if (br) { selectLine(+br.dataset.id, false); return; }
+  if (t.dataset.nav) { step(+t.dataset.nav); return; }
+  if (S.sel == null) return;
+  const l = LINES[S.sel];
+  if (t.dataset.t) { const d = t.dataset.t; mark([[d, st(d) === 1 ? 0 : 1]]); S.cur = d; update(); return; }
+  if (t.dataset.k) { const d = t.dataset.k; mark([[d, st(d) === 2 ? 0 : 2]]); S.cur = d; update(); return; }
+  if (t.dataset.d) { selectComp(t.dataset.d, true); return; }
+  if (t.dataset.all) { mark(l.des.filter(d => !st(d)).map(d => [d, 1])); update(); return; }
+  if (t.dataset.clr) { mark(l.des.map(d => [d, 0])); update(); return; }
+});
+pane.addEventListener("dblclick", e => {
+  const br = e.target.closest("tr[data-id]");
+  if (br && e.target.tagName !== "A") { S.tab = "guide"; save(); update(); }
+});
+
+// показать в 2D сторону, где стоит компонент (выводные видны с обеих сторон — для них не нужно)
+function ensureSide(d) {
+  const c = COMPS[d];
+  if (!c || S.mode === "3d" || S.side === "both" || LINES[c.line].type === "tht") return;
+  const want = c.side ? "bottom" : "top";
+  if (S.side !== want) { S.side = want; layoutViews(); flip3d(); toast(d + " — " + (c.side ? "снизу" : "сверху") + ": вид перевёрнут"); }
+}
+
+function selectLine(id, scroll) {
+  const l = LINES[id];
+  S.sel = id;
+  S.cur = l.des.find(d => !st(d)) || l.des[0];
+  if (S.side !== "both" && l.type !== "tht" && !l.sides.includes(S.side === "top" ? 0 : 1)) ensureSide(S.cur);
+  scrollSel = scroll !== false;
+  save();
+  update();
+}
+
+function selectComp(d, zoom) {
+  const c = COMPS[d];
+  if (!c) return;
+  S.sel = c.line; S.cur = d;
+  ensureSide(d);
+  if (zoom) focusComp(d); else panTo(d);
+  scrollSel = true;
+  save(); update();
+}
+
+function step(dir) {
+  const ls = visibleLines();
+  if (!ls.length) return;
+  let i = ls.findIndex(l => l.id === S.sel);
+  i = i < 0 ? 0 : Math.max(0, Math.min(ls.length - 1, i + dir));
+  selectLine(ls[i].id, true);
+}
+
+function stepDes(dir) {
+  if (S.sel == null) return;
+  const l = LINES[S.sel];
+  let i = l.des.indexOf(S.cur);
+  i = Math.max(0, Math.min(l.des.length - 1, (i < 0 ? 0 : i) + dir));
+  selectComp(l.des[i], false);
+}
+
+function markNext() {
+  if (S.sel == null) return;
+  const l = LINES[S.sel];
+  const d = S.cur && l.des.includes(S.cur) && !st(S.cur) ? S.cur : l.des.find(x => !st(x));
+  if (d) {
+    mark([[d, 1]]);
+    const nx = l.des.find(x => !st(x));
+    if (nx) { S.cur = nx; ensureSide(nx); panTo(nx); }
+  }
+  if (lineDone(l)) {
+    // позиция готова — следующая незаконченная в текущем порядке
+    const ls = visibleLines(), i = ls.findIndex(x => x.id === l.id);
+    const nx = ls.slice(i + 1).concat(ls.slice(0, Math.max(i, 0))).find(x => !lineDone(x));
+    if (nx) { toast((l.comment || "Позиция") + ": готово"); selectLine(nx.id, true); return; }
+    toast("Всё запаяно");
+  }
+  scrollSel = true;
+  save(); update();
+}
+
+function skipCur() {
+  if (!S.cur) return;
+  mark([[S.cur, st(S.cur) === 2 ? 0 : 2]]);
+  update();
+}
+
+// ---------------------------------------------------------------- виды платы
+const viewsEl = document.getElementById("views");
+let views = [];
+
+function layoutViews() {
+  const kinds = S.mode === "3d" ? [] : (S.side === "both" ? ["top", "bottom"] : [S.side]);
+  if (S.mode !== "2d") kinds.push("3d");
+  if (views.length === kinds.length && views.every((v, i) => v.kind === kinds[i])) return;
+  const old = Object.fromEntries(views.map(v => [v.kind, v]));
+  viewsEl.innerHTML = "";
+  views = kinds.map(kind => {
+    if (old[kind]) { viewsEl.appendChild(old[kind].div); return old[kind]; }   // камера и масштаб сохраняются
+    const div = document.createElement("div");
+    div.className = "view";
+    if (kind === "3d") {
+      div.innerHTML = '<canvas></canvas><canvas class="ov"></canvas><div class="vlabel">3D</div>';
+      viewsEl.appendChild(div);
+      const v = { kind, side: "3d", div, cv: div.querySelector("canvas"), ov: div.querySelector(".ov"), w: 0, h: 0 };
+      if (!init3d(v)) { S.mode = "2d"; D.mesh = null; document.getElementById("modes").style.display = "none"; div.remove(); return null; }
+      bind3d(v);
+      return v;
+    }
+    div.innerHTML = '<canvas></canvas><div class="vlabel">' + (kind === "top" ? "Вид сверху" : "Вид снизу (зеркально)") + "</div>";
+    viewsEl.appendChild(div);
+    const v = { kind, side: kind, div, cv: div.querySelector("canvas"), zoom: 1, cx: (BX0 + BX1) / 2, cy: (BY0 + BY1) / 2, w: 0, h: 0, fitted: false };
+    bindView(v);
+    return v;
+  }).filter(Boolean);
+  resize();
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  for (const v of views) {
+    const r = v.div.getBoundingClientRect();
+    v.w = r.width; v.h = r.height;
+    v.cv.width = Math.round(r.width * dpr); v.cv.height = Math.round(r.height * dpr);
+    if (v.ov) { v.ov.width = v.cv.width; v.ov.height = v.cv.height; }
+    if (!v.fitted || v.auto) fit(v);
+  }
+  draw();
+}
+
+function fit(v) {
+  if (v.kind === "3d") { reset3d(v); return; }
+  const bw = BX1 - BX0, bh = BY1 - BY0, a = S.ang * Math.PI / 180;
+  const w = Math.abs(bw * Math.cos(a)) + Math.abs(bh * Math.sin(a)), h = Math.abs(bw * Math.sin(a)) + Math.abs(bh * Math.cos(a));
+  v.zoom = Math.max(0.01, Math.min((v.w - 50) / w, (v.h - 50) / h));
+  v.cx = (BX0 + BX1) / 2; v.cy = (BY0 + BY1) / 2;
+  v.fitted = v.w > 0; v.auto = true;
+}
+
+function matrix(v) {
+  return new DOMMatrix().translate(v.w / 2, v.h / 2).rotate(S.ang)
+    .scale(v.zoom * (v.side === "bottom" ? -1 : 1), -v.zoom).translate(-v.cx, -v.cy);
+}
+const toWorld = (v, x, y) => matrix(v).inverse().transformPoint(new DOMPoint(x, y));
+const toScreen = (v, x, y) => matrix(v).transformPoint(new DOMPoint(x, y));
+
+// компонент стоит на этой стороне; площадки на ней — свои и сквозные
+const onSide = (c, side) => c.side === (side === "top" ? 0 : 1);
+const padsOn = (c, side) => c.pads.filter(p => p[6] === 2 || p[6] === (side === "top" ? 0 : 1));
+
+function rrect(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r); ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r); ctx.closePath();
+}
+
+function padPath(ctx, p) {
+  const [x, y, sx, sy, shape, rot] = p;
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(rot * Math.PI / 180);
+  ctx.beginPath();
+  if (shape === 1) rrect(ctx, -sx / 2, -sy / 2, sx, sy, Math.min(sx, sy) / 2);          // круг / овал
+  else if (shape === 9) rrect(ctx, -sx / 2, -sy / 2, sx, sy, Math.min(sx, sy) * 0.25);  // скруглённый
+  else ctx.rect(-sx / 2, -sy / 2, sx, sy);
+  ctx.restore();
+}
+
+function drawSprite(ctx, v, c) {
+  const im = sprites[c.sprite];
+  if (!im || !im.complete) return;
+  const [x0, y0, x1, y1] = c.srect, k = 1 / D.sprite_scale;
+  ctx.save();
+  if (v.side === "bottom") { ctx.translate(x1, y1); ctx.scale(-k, -k); }
+  else { ctx.translate(x0, y1); ctx.scale(k, -k); }
+  ctx.drawImage(im, 0, 0);
+  ctx.restore();
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const sel = S.sel != null ? LINES[S.sel] : null;
+  for (const v of views) {
+    if (v.kind === "3d") { draw3d(v, sel); continue; }
+    const ctx = v.cv.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, v.cv.width, v.cv.height);
+    const m = new DOMMatrix().scale(dpr, dpr).multiply(matrix(v));
+    ctx.setTransform(m);
+    ctx.imageSmoothingEnabled = true;
+    const im = imgs[v.side], k = 1 / D.scale;
+    if (im.complete) {
+      ctx.save();
+      if (v.side === "bottom") { ctx.translate(BX1, BY1); ctx.scale(-k, -k); }
+      else { ctx.translate(BX0, BY1); ctx.scale(k, -k); }
+      ctx.drawImage(im, 0, 0);
+      ctx.restore();
+    }
+    const px = 1 / v.zoom;                                      // 1 пиксель экрана в мм
+    // модели запаянных (или всех), контуры всех — по настройке
+    for (const d in COMPS) {
+      const c = COMPS[d];
+      if (!onSide(c, v.side)) continue;
+      const s = st(d), b = c.box;
+      if (C.outlines) {
+        ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = px;
+        ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+      }
+      if (c.sprite != null && (S.showAll || s === 1)) drawSprite(ctx, v, c);
+      else if (s === 1) {                                       // запаян, но модели нет
+        ctx.fillStyle = "rgba(63,185,80,.45)"; ctx.fillRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+      }
+      if (s === 2) {
+        ctx.strokeStyle = "rgba(200,210,220,.8)"; ctx.lineWidth = 1.5 * px; ctx.setLineDash([3 * px, 3 * px]);
+        ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); ctx.setLineDash([]);
+      }
+    }
+    // выбранная позиция: площадки и места всех её компонентов на этой стороне
+    if (sel) {
+      for (const d of sel.des) {
+        const c = COMPS[d];
+        if (!c) continue;
+        const s = st(d), cur = d === S.cur;
+        const col = s === 1 ? "63,185,80" : s === 2 ? "160,170,180" : "248,168,55";
+        if (s !== 1) {
+          for (const p of padsOn(c, v.side)) {
+            padPath(ctx, p);
+            ctx.fillStyle = "rgba(" + col + ",.55)"; ctx.fill();
+            ctx.strokeStyle = "rgb(" + col + ")"; ctx.lineWidth = 1.5 * px; ctx.stroke();
+          }
+        }
+        if (onSide(c, v.side)) {
+          const b = c.box;
+          if (cur) {                                            // текущий — белая подложка под рамкой
+            ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 6 * px;
+            ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+          }
+          ctx.strokeStyle = "rgb(" + col + ")"; ctx.lineWidth = (cur ? 3 : 1.8) * px;
+          ctx.setLineDash(s ? [] : [5 * px, 3 * px]);
+          ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+          ctx.setLineDash([]);
+        }
+      }
+    }
+    if (hover && hover.v === v) {
+      const b = COMPS[hover.d].box;
+      ctx.strokeStyle = "#7FC3FF"; ctx.lineWidth = 2 * px; ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+    }
+    // подписи в пикселях экрана
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (sel) labels(ctx, v, sel);
+  }
+}
+
+function labels(ctx, v, sel) {
+  ctx.font = "600 12px Segoe UI, sans-serif";
+  ctx.textBaseline = "middle";
+  const placed = [];
+  // много меток — только номера (полная подпись у текущего), иначе плата тонет в подписях
+  const many = sel.des.length > 20 && (v.kind === "3d" ? v.dist > 60 : v.zoom < 15);
+  const hit = r => placed.some(q => r.x < q.x + q.w + 3 && q.x < r.x + r.w + 3 && r.y < q.y + q.h + 3 && q.y < r.y + r.h + 3);
+  sel.des.forEach((d, i) => {
+    if (!C.labels && d !== S.cur) return;                       // подписи выключены — только у текущего
+    const c = COMPS[d];
+    if (!c) return;
+    let pts;
+    if (v.kind === "3d") {
+      pts = boxCorners(c).map(p => project3d(v, p));
+      if (pts.some(p => !p)) return;                            // за камерой
+    } else {
+      if (!(onSide(c, v.side) || padsOn(c, v.side).length)) return;
+      const b = c.box;
+      pts = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map(p => toScreen(v, p[0], p[1]));
+    }
+    const sx0 = Math.min(...pts.map(p => p.x)), sx1 = Math.max(...pts.map(p => p.x));
+    const sy0 = Math.min(...pts.map(p => p.y)), sy1 = Math.max(...pts.map(p => p.y));
+    const cx = (sx0 + sx1) / 2, cy = (sy0 + sy1) / 2;
+    const text = many && d !== S.cur ? String(i + 1) : (i + 1) + " · " + d;
+    const w = Math.max(ctx.measureText(text).width + 14, 22), h = 20;
+    const s = st(d);
+    const dirs = [[1, -1], [-1, -1], [1, 1], [-1, 1], [0, -1.4], [0, 1.4], [1.6, 0], [-1.6, 0]];
+    let r = null;
+    for (const dist of many ? [10, 22, 36] : [22, 40, 60]) {
+      for (const [dx, dy] of dirs) {
+        const x = cx + dx * ((sx1 - sx0) / 2 + dist) - (dx < 0 ? w : dx === 0 ? w / 2 : 0);
+        const y = cy + dy * ((sy1 - sy0) / 2 + dist * 0.6) - h / 2;
+        const q = { x, y, w, h };
+        if (!hit(q)) { r = q; break; }
+      }
+      if (r) break;
+    }
+    if (!r) r = { x: sx1 + 6, y: sy0 - h - 4, w, h };
+    placed.push(r);
+    const col = s === 1 ? "#3FB950" : s === 2 ? "#8B98A8" : "#F8A837";
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.lineTo(Math.max(r.x, Math.min(cx, r.x + r.w)), Math.max(r.y, Math.min(cy, r.y + r.h))); ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.beginPath(); rrect(ctx, r.x, r.y, r.w, r.h, 6); ctx.fill();
+    if (d === S.cur) { ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 2; ctx.stroke(); }
+    ctx.fillStyle = "#1B1B1B"; ctx.fillText(text, r.x + 7, r.y + h / 2 + 1);
+  });
+}
+
+// ---------------------------------------------------------------- мышь
+let hover = null;
+const tip = document.getElementById("tip");
+
+function pick(v, x, y) {
+  const w = toWorld(v, x, y);
+  let best = null;
+  for (const d in COMPS) {
+    const c = COMPS[d];
+    if (!onSide(c, v.side) && LINES[c.line].type !== "tht") continue;
+    const b = c.box;
+    if (w.x >= b[0] && w.x <= b[2] && w.y >= b[1] && w.y <= b[3]) {
+      const a = (b[2] - b[0]) * (b[3] - b[1]);
+      if (!best || a < best.a) best = { d, a };
+    }
+  }
+  return best ? best.d : null;
+}
+
+function bindView(v) {
+  const cv = v.cv;
+  let drag = null, moved = false;
+  const pts = new Map();
+  cv.addEventListener("pointerdown", e => {
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+    drag = [e.offsetX, e.offsetY]; moved = false;
+  });
+  cv.addEventListener("pointermove", e => {
+    if (pts.has(e.pointerId) && pts.size === 2) {               // щипок двумя пальцами
+      const [a, b] = [...pts.values()];
+      const d0 = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+      const [c, d] = [...pts.values()];
+      const d1 = Math.hypot(c[0] - d[0], c[1] - d[1]);
+      if (d0 > 0) zoomAt(v, (c[0] + d[0]) / 2, (c[1] + d[1]) / 2, d1 / d0);
+      moved = true;
+      return;
+    }
+    if (drag && pts.has(e.pointerId)) {
+      const dx = e.offsetX - drag[0], dy = e.offsetY - drag[1];
+      if (Math.abs(dx) + Math.abs(dy) > 3 || moved) {
+        moved = true; cv.classList.add("drag"); v.auto = false;
+        if (e.shiftKey) {
+          const a0 = Math.atan2(drag[1] - v.h / 2, drag[0] - v.w / 2), a1 = Math.atan2(e.offsetY - v.h / 2, e.offsetX - v.w / 2);
+          S.ang = (S.ang + (a1 - a0) * 180 / Math.PI + 360) % 360;
+          save();
+        } else {
+          const a = toWorld(v, drag[0], drag[1]), b = toWorld(v, e.offsetX, e.offsetY);
+          v.cx -= b.x - a.x; v.cy -= b.y - a.y;
+        }
+        drag = [e.offsetX, e.offsetY];
+        draw();
+      }
+      pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+      return;
+    }
+    const d = pick(v, e.offsetX, e.offsetY);
+    const nh = d ? { v, d } : null;
+    if ((nh && nh.d) !== (hover && hover.d) || (hover && hover.v !== v)) { hover = nh; draw(); }
+    showTip(e, d);
+  });
+  const up = e => {
+    pts.delete(e.pointerId);
+    cv.classList.remove("drag");
+    if (drag && !moved && e.type === "pointerup") {
+      const d = pick(v, e.offsetX, e.offsetY);
+      if (d) { S.sel = COMPS[d].line; S.cur = d; scrollSel = true; save(); update(); }
+    }
+    drag = null;
+  };
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerleave", () => { tip.style.display = "none"; if (hover) { hover = null; draw(); } });
+  cv.addEventListener("dblclick", e => {
+    const d = pick(v, e.offsetX, e.offsetY);
+    if (d) { mark([[d, st(d) === 1 ? 0 : 1]]); S.sel = COMPS[d].line; S.cur = d; update(); }
+    else { fit(v); draw(); }
+  });
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    zoomAt(v, e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+}
+
+function showTip(e, d) {
+  if (d) {
+    const c = COMPS[d], l = LINES[c.line], s = st(d);
+    tip.innerHTML = "<b>" + esc(d) + "</b> · " + esc(l.comment) + "<br><span style='color:var(--muted)'>" + esc(l.pattern) +
+      " · " + l.type.toUpperCase() + " · " + (s === 1 ? "запаян" : s === 2 ? "пропущен" : "не запаян") + "</span>";
+    tip.style.display = "block"; tip.style.left = (e.clientX + 14) + "px"; tip.style.top = (e.clientY + 14) + "px";
+  } else tip.style.display = "none";
+}
+
+function zoomAt(v, x, y, f) {
+  v.auto = false;
+  const a = toWorld(v, x, y);
+  v.zoom = Math.max(0.5, Math.min(400, v.zoom * f));
+  const b = toWorld(v, x, y);
+  v.cx += a.x - b.x; v.cy += a.y - b.y;
+  draw();
+}
+
+// приблизить к компоненту (кнопка ▶, клик по обозначению)
+function focusComp(d) {
+  const c = COMPS[d];
+  if (!c) return;
+  for (const v of views) {
+    v.auto = false;
+    if (v.kind === "3d") { v.tx = (c.box[0] + c.box[2]) / 2; v.ty = (c.box[1] + c.box[3]) / 2; v.dist = Math.min(v.dist, 60); continue; }
+    if (!onSide(c, v.side) && !padsOn(c, v.side).length) continue;
+    v.cx = (c.box[0] + c.box[2]) / 2; v.cy = (c.box[1] + c.box[3]) / 2;
+    const span = Math.max(c.box[2] - c.box[0], c.box[3] - c.box[1], 4);
+    v.zoom = Math.max(v.zoom, Math.min(v.w, v.h) / (span * 6));
+  }
+}
+// сдвинуть 2D, только если компонент за краем окна (масштаб не меняется)
+function panTo(d) {
+  const c = COMPS[d];
+  if (!c) return;
+  for (const v of views) {
+    if (v.kind === "3d" || (!onSide(c, v.side) && !padsOn(c, v.side).length)) continue;
+    const p = toScreen(v, (c.box[0] + c.box[2]) / 2, (c.box[1] + c.box[3]) / 2);
+    if (p.x < 30 || p.y < 30 || p.x > v.w - 30 || p.y > v.h - 30) { v.cx = (c.box[0] + c.box[2]) / 2; v.cy = (c.box[1] + c.box[3]) / 2; }
+  }
+}
+
+// ---------------------------------------------------------------- 3D (WebGL, без библиотек)
+// Плата — тело из STEP, на верх и низ натянуты картинки платы; компоненты — их 3D-модели.
+// Камера вращается вокруг точки (орбита): yaw — вокруг вертикали, pitch — наклон.
+const FOV = 35 * Math.PI / 180;
+let G = null;                                   // геометрия 3D (общая для всех окон)
+
+function b64arr(s, T) {
+  const bin = atob(s), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return new T(u.buffer);
+}
+
+function buildGeometry() {
+  // индексированная сетка -> отдельные треугольники с нормалью грани (плоская заливка, как в CAD)
+  const M = D.mesh, q = M.q, [cx, cy, cz] = M.c;
+  const pos = b64arr(M.pos, Int16Array), idx = b64arr(M.idx, Uint16Array), col = b64arr(M.col, Uint8Array);
+  const ntri = col.length;
+  const buf = new Float32Array(ntri * 3 * 9);
+  const ranges = {};                            // владелец -> [первая вершина, число вершин]
+  let o = 0;
+  for (const [owner, v0, , t0, tn] of M.parts) {
+    const first = o / 9;
+    for (let t = t0; t < t0 + tn; t++) {
+      const P = [];
+      for (let k = 0; k < 3; k++) {
+        const vi = (v0 + idx[t * 3 + k]) * 3;
+        P.push([cx + pos[vi] * q, cy + pos[vi + 1] * q, cz + pos[vi + 2] * q]);
+      }
+      const ux = P[1][0] - P[0][0], uy = P[1][1] - P[0][1], uz = P[1][2] - P[0][2];
+      const wx = P[2][0] - P[0][0], wy = P[2][1] - P[0][1], wz = P[2][2] - P[0][2];
+      let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+      const n = Math.hypot(nx, ny, nz) || 1; nx /= n; ny /= n; nz /= n;
+      const c = M.palette[col[t]] || [0.6, 0.6, 0.6];
+      for (const p of P) { buf.set([p[0], p[1], p[2], nx, ny, nz, c[0], c[1], c[2]], o); o += 9; }
+    }
+    const r = ranges[owner] || (ranges[owner] = [first, 0]);
+    r[1] = o / 9 - r[0];
+  }
+  return { buf, ranges, zb: M.board_z[0], zt: M.board_z[1] };
+}
+
+const VS = `attribute vec3 aPos; attribute vec3 aNrm; attribute vec3 aCol;
+uniform mat4 uMVP; varying vec3 vNrm; varying vec3 vCol; varying vec3 vPos;
+void main() { vNrm = aNrm; vCol = aCol; vPos = aPos; gl_Position = uMVP * vec4(aPos, 1.0); }`;
+const FS = `precision mediump float;
+varying vec3 vNrm; varying vec3 vCol; varying vec3 vPos;
+uniform vec3 uL1; uniform vec3 uL2; uniform float uMode; uniform float uAlpha;
+uniform sampler2D uTop; uniform sampler2D uBot; uniform vec4 uB; uniform vec3 uSideCol;
+void main() {
+  vec3 n = normalize(vNrm) * (gl_FrontFacing ? 1.0 : -1.0);
+  vec3 c = vCol;
+  if (uMode > 1.5) {                       // плата: картинки сверху и снизу
+    vec2 uvT = vec2((vPos.x - uB.x) / (uB.z - uB.x), (uB.w - vPos.y) / (uB.w - uB.y));
+    if (n.z > 0.5) { vec4 t = texture2D(uTop, uvT); c = mix(uSideCol, t.rgb, t.a); }
+    else if (n.z < -0.5) { vec4 t = texture2D(uBot, vec2(1.0 - uvT.x, uvT.y)); c = mix(uSideCol, t.rgb, t.a); }
+    else c = uSideCol;
+  }
+  if (uMode > 0.5 && uMode < 1.5) { gl_FragColor = vec4(c, 1.0); return; }   // без света (подсветка)
+  float d = 0.42 + 0.45 * max(dot(n, uL1), 0.0) + 0.2 * max(dot(n, uL2), 0.0);
+  gl_FragColor = vec4(c * d, uAlpha);
+}`;
+
+function init3d(v) {
+  const gl = v.cv.getContext("webgl", { antialias: true });
+  if (!gl) return false;
+  if (!G) G = buildGeometry();
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(pr);
+  gl.useProgram(pr);
+  const U = n => gl.getUniformLocation(pr, n);
+  v.gl = gl; v.pr = pr;
+  v.u = { mvp: U("uMVP"), l1: U("uL1"), l2: U("uL2"), mode: U("uMode"), alpha: U("uAlpha"), top: U("uTop"),
+          bot: U("uBot"), b: U("uB"), side: U("uSideCol") };
+  v.a = { pos: gl.getAttribLocation(pr, "aPos"), nrm: gl.getAttribLocation(pr, "aNrm"), col: gl.getAttribLocation(pr, "aCol") };
+  v.vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, v.vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, G.buf, gl.STATIC_DRAW);
+  v.dyn = gl.createBuffer();                     // подсветка площадок и рамки — каждый кадр заново
+  v.tex = {};
+  const maxT = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  for (const side of ["top", "bottom"]) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    const load = () => {
+      let src = imgs[side];
+      if (src.width > maxT || src.height > maxT) {             // большая плата — уменьшить под видеокарту
+        const k = maxT / Math.max(src.width, src.height), c = document.createElement("canvas");
+        c.width = Math.floor(src.width * k); c.height = Math.floor(src.height * k);
+        c.getContext("2d").drawImage(src, 0, 0, c.width, c.height); src = c;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      draw();
+    };
+    if (imgs[side].complete) load(); else imgs[side].addEventListener("load", load);
+    v.tex[side] = t;
+  }
+  gl.enable(gl.DEPTH_TEST);
+  reset3d(v);
+  return true;
+}
+
+function reset3d(v) {
+  v.tx = (BX0 + BX1) / 2; v.ty = (BY0 + BY1) / 2; v.tz = G ? G.zt : 0;
+  // наискосок, как плату держат в руках; расстояние — чтобы плата влезла и по ширине окна
+  // снизу — камера с другой стороны платы, чтобы плата лежала так же, как на 2D-виде снизу
+  const under = S.side === "bottom";
+  v.yaw = under ? 160 : -20; v.pitch = under ? -45 : 45;
+  const t = Math.tan(FOV / 2), a = v.w > 0 && v.h > 0 ? v.w / v.h : 1.5, size = Math.max(BX1 - BX0, BY1 - BY0);
+  v.dist = 1.1 * Math.max(size / (2 * t * a), size / (2 * t));
+  v.fitted = v.w > 0;                            // размер окна ещё не известен — подогнать ещё раз
+  v.auto = true;                                 // пока камеру не трогали — подгоняется под размер окна
+}
+
+function camera(v) {
+  const yr = v.yaw * Math.PI / 180, pr = v.pitch * Math.PI / 180;
+  const f = [-Math.cos(pr) * Math.sin(yr), Math.cos(pr) * Math.cos(yr), -Math.sin(pr)];   // взгляд
+  const eye = [v.tx - f[0] * v.dist, v.ty - f[1] * v.dist, v.tz - f[2] * v.dist];
+  let r = [f[1] * 1 - f[2] * 0, f[2] * 0 - f[0] * 1, 0];                                 // f x up(0,0,1)
+  const rn = Math.hypot(r[0], r[1]) || 1; r = [r[0] / rn, r[1] / rn, 0];
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  return { eye, f, r, u };
+}
+
+function mvp3d(v) {
+  const { eye, f, r, u } = camera(v);
+  const near = v.dist / 50, far = v.dist * 20, a = v.w / Math.max(1, v.h), t = 1 / Math.tan(FOV / 2);
+  const dot = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+  // вид (по строкам): r, u, -f; перспектива; результат — по столбцам для WebGL
+  const V = [r[0], r[1], r[2], -dot(r, eye), u[0], u[1], u[2], -dot(u, eye), -f[0], -f[1], -f[2], dot(f, eye), 0, 0, 0, 1];
+  const P = [t / a, 0, 0, 0, 0, t, 0, 0, 0, 0, (far + near) / (near - far), 2 * far * near / (near - far), 0, 0, -1, 0];
+  const m = new Float32Array(16);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    let sum = 0;
+    for (let k = 0; k < 4; k++) sum += P[i * 4 + k] * V[k * 4 + j];
+    m[j * 4 + i] = sum;
+  }
+  return m;
+}
+
+function project3d(v, p) {
+  const m = v.m || mvp3d(v);
+  const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+  const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+  if (w <= 1e-6) return null;
+  return { x: (x / w + 1) / 2 * v.w, y: (1 - y / w) / 2 * v.h };
+}
+
+// габарит компонента в 3D: на своей стороне платы, от поверхности до высоты модели
+function boxZ(c) {
+  const h = Math.max(c.h || 0, 0.3);
+  return c.side === 1 ? [G.zb - h, G.zb] : [G.zt, G.zt + h];
+}
+function boxCorners(c) {
+  const b = c.box, [z0, z1] = boxZ(c), out = [];
+  for (const x of [b[0], b[2]]) for (const y of [b[1], b[3]]) for (const z of [z0, z1]) out.push([x, y, z]);
+  return out;
+}
+
+function padPoly(p) {
+  const [x, y, sx, sy, shape, rot] = p, a = rot * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+  let pts;
+  if (shape === 1 || shape === 9) {             // круг, овал, скруглённый — многоугольником
+    const r = shape === 1 ? Math.min(sx, sy) / 2 : Math.min(sx, sy) * 0.25;
+    pts = [];
+    const cs = [[sx / 2 - r, sy / 2 - r, 0], [-sx / 2 + r, sy / 2 - r, 90], [-sx / 2 + r, -sy / 2 + r, 180], [sx / 2 - r, -sy / 2 + r, 270]];
+    for (const [cx, cy, a0] of cs) for (let k = 0; k <= 4; k++) {
+      const t = (a0 + k * 22.5) * Math.PI / 180;
+      pts.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]);
+    }
+  } else pts = [[sx / 2, sy / 2], [-sx / 2, sy / 2], [-sx / 2, -sy / 2], [sx / 2, -sy / 2]];
+  return pts.map(([u, w]) => [x + u * ca - w * sa, y + u * sa + w * ca]);
+}
+
+function draw3d(v, sel) {
+  const gl = v.gl, dpr = window.devicePixelRatio || 1;
+  gl.viewport(0, 0, v.cv.width, v.cv.height);
+  if (C.theme === "light") gl.clearColor(0.933, 0.949, 0.965, 1); else gl.clearColor(0.051, 0.094, 0.141, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(v.pr);
+  v.m = mvp3d(v);
+  gl.uniformMatrix4fv(v.u.mvp, false, v.m);
+  const cam = camera(v);
+  const L1 = [-cam.f[0] * 0.6 - cam.r[0] * 0.3 + cam.u[0] * 0.5, -cam.f[1] * 0.6 - cam.r[1] * 0.3 + cam.u[1] * 0.5,
+              -cam.f[2] * 0.6 - cam.r[2] * 0.3 + cam.u[2] * 0.5];
+  const n1 = Math.hypot(...L1);
+  gl.uniform3f(v.u.l1, L1[0] / n1, L1[1] / n1, L1[2] / n1);
+  gl.uniform3f(v.u.l2, 0.3, -0.4, cam.f[2] > 0 ? -0.86 : 0.86);
+  gl.uniform1f(v.u.alpha, 1);
+  gl.uniform4f(v.u.b, BX0, BY0, BX1, BY1);
+  const bc = D.board_rgb || [0.0, 0.35, 0.1];
+  gl.uniform3f(v.u.side, bc[0] * 0.75, bc[1] * 0.75, bc[2] * 0.75);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, v.tex.top); gl.uniform1i(v.u.top, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, v.tex.bottom); gl.uniform1i(v.u.bot, 1);
+
+  const attrs = buf => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(v.a.pos); gl.vertexAttribPointer(v.a.pos, 3, gl.FLOAT, false, 36, 0);
+    gl.enableVertexAttribArray(v.a.nrm); gl.vertexAttribPointer(v.a.nrm, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(v.a.col); gl.vertexAttribPointer(v.a.col, 3, gl.FLOAT, false, 36, 24);
+  };
+  attrs(v.vbo);
+  const R = G.ranges;
+  if (R.board) { gl.uniform1f(v.u.mode, 2); gl.drawArrays(gl.TRIANGLES, R.board[0], R.board[1]); }
+  gl.uniform1f(v.u.mode, 0);
+  // тела не из BOM (логотип, механика) — только в режиме «Все компоненты», как и в 2D
+  if (R[""] && S.showAll) gl.drawArrays(gl.TRIANGLES, R[""][0], R[""][1]);
+  const ghosts = [];
+  for (const d in COMPS) {
+    const r = R[d];
+    if (!r) continue;
+    if (S.showAll || st(d) === 1) gl.drawArrays(gl.TRIANGLES, r[0], r[1]);
+    else if (C.ghost) ghosts.push(r);
+  }
+  if (ghosts.length) {                           // незапаянные — полупрозрачные (настройка), после непрозрачных
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    gl.uniform1f(v.u.alpha, 0.22);
+    for (const r of ghosts) gl.drawArrays(gl.TRIANGLES, r[0], r[1]);
+    gl.uniform1f(v.u.alpha, 1); gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+
+  // подсветка выбранной позиции: площадки и рамки на обеих сторонах платы (без света)
+  if (sel) {
+    const tri = [], lin = [];
+    const put = (arr, x, y, z, c) => arr.push(x, y, z, 0, 0, 1, c[0], c[1], c[2]);
+    for (const d of sel.des) {
+      const c = COMPS[d];
+      if (!c) continue;
+      const s = st(d);
+      const col = s === 1 ? [0.25, 0.73, 0.31] : s === 2 ? [0.63, 0.67, 0.71] : [0.97, 0.66, 0.22];
+      if (s !== 1) {
+        for (const p of c.pads) {
+          const zs = p[6] === 2 ? [G.zt + 0.02, G.zb - 0.02] : p[6] === 0 ? [G.zt + 0.02] : [G.zb - 0.02];
+          const poly = padPoly(p);
+          for (const z of zs) for (let k = 1; k < poly.length - 1; k++)
+            for (const q of [poly[0], poly[k], poly[k + 1]]) put(tri, q[0], q[1], z, col);
+        }
+      }
+      const b = c.box, z = c.side === 1 ? G.zb - 0.03 : G.zt + 0.03;
+      const cc = d === S.cur ? [1, 1, 1] : col;
+      const sq = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+      for (let k = 0; k < 4; k++) { put(lin, sq[k][0], sq[k][1], z, cc); put(lin, sq[(k + 1) % 4][0], sq[(k + 1) % 4][1], z, cc); }
+    }
+    gl.uniform1f(v.u.mode, 1);
+    attrs(v.dyn);
+    if (tri.length) { gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(tri), gl.DYNAMIC_DRAW); gl.drawArrays(gl.TRIANGLES, 0, tri.length / 9); }
+    if (lin.length) { gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lin), gl.DYNAMIC_DRAW); gl.drawArrays(gl.LINES, 0, lin.length / 9); }
+  }
+  const ctx = v.ov.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, v.ov.width, v.ov.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (sel) labels(ctx, v, sel);
+}
+
+// луч из камеры через точку экрана -> ближайший компонент, в габарит которого он попал
+function pick3d(v, x, y) {
+  const { eye, f, r, u } = camera(v);
+  const t = Math.tan(FOV / 2), a = v.w / Math.max(1, v.h);
+  const nx = (x / v.w * 2 - 1) * t * a, ny = (1 - y / v.h * 2) * t;
+  const dir = [f[0] + r[0] * nx + u[0] * ny, f[1] + r[1] * nx + u[1] * ny, f[2] + r[2] * nx + u[2] * ny];
+  let best = null;
+  for (const d in COMPS) {
+    const c = COMPS[d], b = c.box, [z0, z1] = boxZ(c);
+    const lo = [b[0], b[1], z0], hi = [b[2], b[3], z1];
+    let tmin = 0, tmax = Infinity, ok = true;
+    for (let k = 0; k < 3 && ok; k++) {
+      if (Math.abs(dir[k]) < 1e-12) { if (eye[k] < lo[k] || eye[k] > hi[k]) ok = false; continue; }
+      let t1 = (lo[k] - eye[k]) / dir[k], t2 = (hi[k] - eye[k]) / dir[k];
+      if (t1 > t2) [t1, t2] = [t2, t1];
+      tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+      if (tmin > tmax) ok = false;
+    }
+    if (ok && (!best || tmin < best.t)) best = { d, t: tmin };
+  }
+  return best ? best.d : null;
+}
+
+function bind3d(v) {
+  const cv = v.cv;
+  let drag = null, moved = false, btn = 0;
+  cv.addEventListener("contextmenu", e => e.preventDefault());
+  cv.addEventListener("pointerdown", e => {
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    drag = [e.offsetX, e.offsetY]; moved = false; btn = e.button;
+  });
+  cv.addEventListener("pointermove", e => {
+    if (drag) {
+      const dx = e.offsetX - drag[0], dy = e.offsetY - drag[1];
+      if (Math.abs(dx) + Math.abs(dy) > 3 || moved) {
+        moved = true; cv.classList.add("drag"); v.auto = false;
+        if (btn === 2 || btn === 1 || e.shiftKey) {             // сдвиг
+          const { r, u } = camera(v), k = v.dist * 2 * Math.tan(FOV / 2) / v.h;
+          v.tx -= (r[0] * dx - u[0] * dy) * k; v.ty -= (r[1] * dx - u[1] * dy) * k; v.tz -= (r[2] * dx - u[2] * dy) * k;
+        } else {                                                 // вращение
+          v.yaw -= dx * 0.4;
+          v.pitch = Math.max(-89, Math.min(89, v.pitch - dy * 0.4));   // мышь вверх — смотреть сверху
+        }
+        drag = [e.offsetX, e.offsetY];
+        draw();
+      }
+      return;
+    }
+    showTip(e, pick3d(v, e.offsetX, e.offsetY));
+  });
+  const up = e => {
+    cv.classList.remove("drag");
+    if (drag && !moved && e.type === "pointerup" && e.button === 0) {
+      const d = pick3d(v, e.offsetX, e.offsetY);
+      if (d) { S.sel = COMPS[d].line; S.cur = d; scrollSel = true; save(); update(); }
+    }
+    drag = null;
+  };
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+  cv.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+  cv.addEventListener("dblclick", e => {
+    const d = pick3d(v, e.offsetX, e.offsetY);
+    if (d) { mark([[d, st(d) === 1 ? 0 : 1]]); S.sel = COMPS[d].line; S.cur = d; update(); }
+    else { reset3d(v); draw(); }
+  });
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    v.dist = Math.max(2, Math.min(5000, v.dist * Math.exp(e.deltaY * 0.0015))); v.auto = false;
+    draw();
+  }, { passive: false });
+}
+
+// ---------------------------------------------------------------- кнопки шапки
+function setSide(s) { S.side = s; save(); layoutViews(); flip3d(); update(); }
+// 3D, который не крутили руками, смотрит на ту же сторону, что и 2D
+function flip3d() { for (const v of views) if (v.kind === "3d" && v.auto) reset3d(v); }
+function setMode(m) { S.mode = m; save(); layoutViews(); update(); }
+document.querySelectorAll("#sides button").forEach(b => b.onclick = () => setSide(b.dataset.s));
+document.querySelectorAll("#modes button").forEach(b => b.onclick = () => setMode(b.dataset.m));
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; scrollSel = true; save(); update(); });
+if (!D.mesh) document.getElementById("modes").style.display = "none";
+document.getElementById("showall").onclick = () => { S.showAll = !S.showAll; save(); update(); };
+document.getElementById("rot").onclick = rotate;
+document.getElementById("fit").onclick = () => { views.forEach(fit); draw(); };
+document.getElementById("kprev").onclick = () => { if (S.kit > 0) { S.kit--; save(); update(); } };
+document.getElementById("knext").onclick = () => {
+  if (S.kit === S.kits.length - 1) {
+    if (!confirm("Добавить плату " + (S.kits.length + 1) + "? У неё будет свой прогресс.")) return;
+    S.kits.push({});
+  }
+  S.kit++; save(); update();
+};
+function rotate() {
+  S.ang = (Math.round(S.ang / 90) * 90 + 90) % 360;
+  views.forEach(v => { if (v.kind !== "3d") fit(v); });
+  save(); draw();
+}
+
+// меню ⋯
+const menu = document.getElementById("menu");
+document.getElementById("mbtn").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
+document.addEventListener("click", () => menu.classList.remove("open"));
+document.getElementById("msave").onclick = () => {
+  const blob = new Blob([JSON.stringify({ format: "brt-assembly-progress", version: 1, id: D.id, board: D.board,
+    project: D.project, saved: new Date().toISOString(), kits: S.kits, kitNames: S.kitNames }, null, 1)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = D.board + "_прогресс.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+document.getElementById("mload").onclick = () => document.getElementById("file").click();
+document.getElementById("file").onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  f.text().then(t => {
+    const p = JSON.parse(t);
+    if (p.format !== "brt-assembly-progress" || !Array.isArray(p.kits)) throw new Error("не файл прогресса");
+    if (p.board !== D.board && !confirm("Файл от платы «" + p.board + "», а открыта «" + D.board +
+        "». Загрузить отметки по совпадающим обозначениям?")) return;
+    const known = new Set(Object.keys(COMPS));
+    S.kits = p.kits.map(k => Object.fromEntries(Object.entries(k).filter(([d]) => known.has(d))));
+    if (!S.kits.length) S.kits = [{}];
+    S.kitNames = Array.isArray(p.kitNames) ? p.kitNames : [];
+    S.kit = Math.min(S.kit, S.kits.length - 1);
+    HIST.length = 0;
+    save(); update(); toast("Прогресс загружен");
+  }).catch(err => alert("Не удалось прочитать файл: " + err.message));
+  e.target.value = "";
+};
+document.getElementById("mundo").onclick = undo;
+document.getElementById("mreset").onclick = () => {
+  if (confirm("Сбросить все отметки: " + kitName(S.kit) + "? (Можно отменить: Ctrl+Z)")) {
+    mark(Object.keys(S.kits[S.kit]).map(d => [d, 0])); update();
+  }
+};
+document.getElementById("mall").onclick = () => {
+  if (!confirm("Удалить отметки всех плат (" + S.kits.length + ") и начать заново? Это не отменить. " +
+               "Если нужно, сначала сохраните прогресс в файл.")) return;
+  S.kits = S.kits.map(() => ({})); HIST.length = 0;
+  const first = sortedLines()[0];
+  if (first) { S.sel = first.id; S.cur = first.des[0]; }
+  save(); update(); toast("Все отметки удалены");
+};
+document.getElementById("mtour").onclick = () => openHelp("start");
+
+// ---------------------------------------------------------------- окна: справка и настройки
+function openModal(id) { document.getElementById(id).classList.add("open"); }
+function closeModals() { document.querySelectorAll(".modal.open").forEach(m => m.classList.remove("open")); }
+document.querySelectorAll(".modal").forEach(m => m.addEventListener("click", e => {
+  if (e.target === m || e.target.hasAttribute("data-close")) closeModals();
+}));
+function openHelp(page) {
+  for (const b of document.querySelectorAll("#htabs button")) b.classList.toggle("on", b.dataset.h === page);
+  for (const p of document.querySelectorAll("[data-hp]")) p.style.display = p.dataset.hp === page ? "" : "none";
+  openModal("mhelp");
+}
+document.querySelectorAll("#htabs button").forEach(b => b.onclick = () => openHelp(b.dataset.h));
+document.getElementById("bhelp").onclick = () => openHelp("keys");
+
+function renderSettings() {
+  const body = document.getElementById("setbody");
+  let h = "<h4>Сборка</h4>" +
+    '<div class="line"><span>Сколько плат собираете</span><input type="number" min="1" max="99" id="skits" value="' + S.kits.length + '"></div>';
+  S.kits.forEach((k, i) => {
+    h += '<div class="line"><span>Подпись платы ' + (i + 1) + ' <span class="muted">(' + Object.keys(k).length +
+         ' отметок)</span></span><input type="text" data-kn="' + i + '" placeholder="Плата ' + (i + 1) +
+         '" value="' + esc(S.kitNames[i] || "") + '"></div>';
+  });
+  h += "<h4>Вид</h4>" +
+    '<div class="line"><span>Тема</span><select id="stheme"><option value="dark">Тёмная</option><option value="light">Светлая</option></select></div>' +
+    '<label class="chk"><input type="checkbox" id="slabels"' + (C.labels ? " checked" : "") + "> Подписи обозначений у выбранной позиции (иначе только у текущего)</label>" +
+    '<label class="chk"><input type="checkbox" id="soutl"' + (C.outlines ? " checked" : "") + "> Контуры всех компонентов (2D)</label>" +
+    '<label class="chk"><input type="checkbox" id="sghost"' + (C.ghost ? " checked" : "") + "> 3D: незапаянные компоненты полупрозрачные (иначе скрыты)</label>";
+  h += "<h4>Порядок пайки по префиксам</h4>" +
+    '<div class="muted">Для сортировки «По префиксам»: SMD, затем THT, внутри — префиксы в этом порядке, ' +
+    "при одном префиксе — сначала низкие. «Остальные» — все префиксы, которых нет выше.</div>";
+  const list = C.prefs.filter(p => p === "*" || PREFIXES.includes(p));
+  const extra = PREFIXES.filter(p => !C.prefs.includes(p));
+  h += '<div class="pref">';
+  list.forEach((p, i) => {
+    h += "<b>" + (p === "*" ? "Остальные" : esc(p)) + "</b>" +
+      '<button data-pm="top" data-p="' + esc(p) + '" title="В начало"' + (i ? "" : " disabled") + ">⤒</button>" +
+      '<button data-pm="up" data-p="' + esc(p) + '" title="Выше"' + (i ? "" : " disabled") + ">↑</button>" +
+      '<button data-pm="down" data-p="' + esc(p) + '" title="Ниже"' + (i < list.length - 1 ? "" : " disabled") + ">↓</button>";
+  });
+  h += "</div>";
+  if (extra.length) {
+    h += '<div class="muted">Ещё на плате (входят в «Остальные»): ' + extra.map(p =>
+      '<button class="go" data-padd="' + esc(p) + '" title="Добавить в список">+ ' + esc(p) + "</button>").join(" ") + "</div>";
+  }
+  h += '<div class="acts"><button data-sortp="1">Сортировать по префиксам</button><button data-reset="1">Настройки по умолчанию</button></div>';
+  body.innerHTML = h;
+  document.getElementById("stheme").value = C.theme;
+}
+document.getElementById("bset").onclick = () => { renderSettings(); openModal("mset"); };
+const setBody = document.getElementById("setbody");
+setBody.addEventListener("change", e => {
+  const t = e.target;
+  if (t.id === "skits") {
+    const n = Math.max(1, Math.min(99, parseInt(t.value) || 1));
+    if (n < S.kits.length) {
+      const lost = S.kits.slice(n).reduce((a, k) => a + Object.keys(k).length, 0);
+      if (lost && !confirm("У плат " + (n + 1) + "–" + S.kits.length + " есть отметки (" + lost + "). Удалить эти платы?")) {
+        t.value = S.kits.length; return;
+      }
+      S.kits.length = n; S.kitNames.length = Math.min(S.kitNames.length, n);
+    }
+    while (S.kits.length < n) S.kits.push({});
+    S.kit = Math.min(S.kit, S.kits.length - 1);
+    HIST.length = 0;
+    save(); renderSettings(); update();
+  } else if (t.dataset.kn != null) {
+    S.kitNames[+t.dataset.kn] = t.value.trim(); save(); header();
+  } else if (t.id === "stheme") { C.theme = t.value; applyTheme(); saveCfg(); draw(); }
+  else if (t.id === "slabels") { C.labels = t.checked; saveCfg(); draw(); }
+  else if (t.id === "soutl") { C.outlines = t.checked; saveCfg(); draw(); }
+  else if (t.id === "sghost") { C.ghost = t.checked; saveCfg(); draw(); }
+});
+setBody.addEventListener("click", e => {
+  const t = e.target;
+  if (t.dataset.pm) {
+    const list = C.prefs.slice(), i = list.indexOf(t.dataset.p);
+    // соседи — только среди префиксов этой платы (остальные из списка не видны и не мешают)
+    const vis = list.filter(p => p === "*" || PREFIXES.includes(p)), k = vis.indexOf(t.dataset.p);
+    const other = t.dataset.pm === "up" ? vis[k - 1] : t.dataset.pm === "down" ? vis[k + 1] : vis[0];
+    if (other != null) {
+      list.splice(i, 1);
+      const j = list.indexOf(other);
+      list.splice(t.dataset.pm === "down" ? j + 1 : j, 0, t.dataset.p);
+      C.prefs = list; saveCfg(); renderSettings(); if (S.sort === "prefix") update();
+    }
+  } else if (t.dataset.padd) {
+    const i = C.prefs.indexOf("*");
+    C.prefs.splice(i < 0 ? C.prefs.length : i, 0, t.dataset.padd); saveCfg(); renderSettings();
+    if (S.sort === "prefix") update();
+  } else if (t.dataset.sortp) { S.sort = "prefix"; document.getElementById("sort").value = "prefix"; save(); update(); toast("Сортировка: по префиксам"); }
+  else if (t.dataset.reset) {
+    C = { theme: "dark", labels: true, outlines: false, ghost: false, aside: C.aside, prefs: ["C", "R", "L", "D", "U", "*"] };
+    saveCfg(); applyTheme(); renderSettings(); update();
+  }
+});
+function applyTheme() { document.body.classList.toggle("light", C.theme === "light"); }
+
+// ширина левой панели — перетаскиванием границы
+const asideEl = document.getElementById("aside"), splitEl = document.getElementById("split");
+asideEl.style.width = C.aside + "px";
+splitEl.addEventListener("pointerdown", e => {
+  splitEl.setPointerCapture(e.pointerId); splitEl.classList.add("drag");
+  const x0 = e.clientX, w0 = asideEl.getBoundingClientRect().width;
+  const mv = ev => { asideEl.style.width = Math.max(300, Math.min(window.innerWidth * 0.75, w0 + ev.clientX - x0)) + "px"; resize(); };
+  const upf = () => {
+    splitEl.classList.remove("drag"); C.aside = Math.round(asideEl.getBoundingClientRect().width); saveCfg();
+    splitEl.removeEventListener("pointermove", mv); splitEl.removeEventListener("pointerup", upf);
+  };
+  splitEl.addEventListener("pointermove", mv); splitEl.addEventListener("pointerup", upf);
+});
+
+// фильтры
+qEl.addEventListener("input", () => { scrollSel = true; renderPane(); });
+for (const [id, key] of [["fside", "fside"], ["ftype", "ftype"], ["sort", "sort"]]) {
+  const el = document.getElementById(id);
+  el.value = S[key];
+  el.onchange = () => { S[key] = el.value; scrollSel = true; save(); renderPane(); };
+}
+document.getElementById("hide").checked = S.hide;
+document.getElementById("hide").onchange = e => { S.hide = e.target.checked; save(); renderPane(); };
+
+// клавиши: по e.code — работают в любой раскладке
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    if (document.querySelector(".modal.open")) { closeModals(); return; }
+    if (qEl.value) { qEl.value = ""; renderPane(); }
+    qEl.blur(); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ" && e.target.tagName !== "INPUT") { e.preventDefault(); undo(); return; }
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) || document.querySelector(".modal.open")) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  const k = e.code;
+  if (e.key === " " || e.key === "Enter") { e.preventDefault(); markNext(); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); stepDes(1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); stepDes(-1); }
+  else if (k === "Digit1" || k === "Digit2" || k === "Digit3") { S.tab = ["bom", "guide", "parts"][+k.slice(-1) - 1]; scrollSel = true; save(); update(); }
+  else if (e.key === "/" || k === "Slash" && !e.shiftKey) { e.preventDefault(); if (S.tab === "guide") { S.tab = "bom"; update(); } qEl.focus(); }
+  else if (e.key === "?") openHelp("keys");
+  else if (k === "KeyS") skipCur();
+  else if (k === "KeyR") rotate();
+  else if (k === "KeyF") { views.forEach(fit); draw(); }
+  else if (k === "KeyA") { S.showAll = !S.showAll; save(); update(); }
+  else if (k === "KeyV" && D.mesh) setMode({ "2d": "2d3d", "2d3d": "3d", "3d": "2d" }[S.mode]);
+  else if (k === "KeyT") setSide({ top: "bottom", bottom: "both", both: "top" }[S.side]);
+});
+
+let toastT = 0;
+function toast(t) {
+  const el = document.getElementById("toast");
+  el.textContent = t; el.style.display = "block";
+  clearTimeout(toastT); toastT = setTimeout(() => el.style.display = "none", 2200);
+}
+
+function update() { header(); renderPane(); draw(); }
+
+window.addEventListener("resize", resize);
+applyTheme();
+if (S.sel == null) {
+  const first = sortedLines().find(l => !lineDone(l)) || sortedLines()[0];
+  if (first) { S.sel = first.id; S.cur = first.des.find(d => !st(d)) || first.des[0]; }
+}
+layoutViews();
+update();
+if (!localStorage.getItem(KEY + ":seen")) {
+  openHelp("start");
+  try { localStorage.setItem(KEY + ":seen", "1"); } catch (e) {}
+}
+</script>
+</body>
+</html>

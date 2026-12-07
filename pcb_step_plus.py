@@ -484,6 +484,72 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
     return results
 
 
+def assembly_path(project, board, out):
+    """HTML сборки: <out или папка проекта\\Production>\\<проект>_Assembly\\<плата>_Assembly.html."""
+    prj_name = os.path.splitext(os.path.basename(project))[0]
+    base = out or os.path.join(os.path.dirname(os.path.abspath(project)), "Production")
+    import assembly
+    return os.path.join(base, assembly.safe_name(prj_name) + "_Assembly",
+                        assembly.safe_name(board) + "_Assembly.html")
+
+
+def run_assembly_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
+    """Раздел Assembly: для каждой платы один запуск Altium (Gerber, сверловка, STEP, компоненты,
+    площадки), затем HTML-помощник пайки (assembly.py). status: "altium", "build", "done", "error".
+    Результат платы: {"html": путь, "lines": позиций, "count": компонентов, "warnings": [...]}."""
+    import assembly
+    x2 = _altium_exe(opt)
+    results = [None] * len(jobs)
+    for i, (project, pcb) in enumerate(jobs):
+        board = board_name(pcb)
+        blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+        if i > 0 and not _wait_altium_closed():
+            results[i] = {"error": "Altium не закрылся после предыдущей платы — выгрузка пропущена"}
+            status(i, "error", results[i]["error"])
+            continue
+        status(i, "altium")
+        work = tempfile.mkdtemp(prefix="pcb_step_plus_asm_")
+        try:
+            stack = altium_export.pcb_stack(pcb)
+            codes = altium_export.prod_plot_codes(stack)
+            blog("Выгрузка Gerber, сверловки, STEP и компонентов из Altium "
+                 "(окно Altium откроется и закроется само)")
+            comp_file = os.path.join(work, "components.txt")
+            asm_file = os.path.join(work, "assembly.txt")
+            src = altium_export.run_production(x2, project, pcb, work, codes, timeout=opt["altium_timeout_s"],
+                                               log=blog, bom_path=comp_file, asm_path=asm_file, step=True,
+                                               libs=model_libraries(project, opt, blog))
+            if not os.path.exists(asm_file):
+                raise RuntimeError("Altium не записал площадки компонентов (журнал выше)")
+            step = altium_export.find_step(src)
+            if not step:
+                blog("ВНИМАНИЕ: Altium не создал STEP — HTML будет без картинок компонентов и 3D")
+            status(i, "build")
+            jopt = dict(opt)
+            colors = opt.get("board_colors")
+            if colors:
+                jopt["board_color"] = colors[i]
+            blog("Сборка HTML")
+            data, warnings = assembly.build_data(src, step, asm_file, comp_file, project, board, jopt, blog)
+            dest = assembly_path(project, board, out)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            assembly.write_html(data, dest)
+            n = sum(len(l["des"]) for l in data["lines"])
+            results[i] = {"html": dest, "lines": len(data["lines"]), "count": n, "warnings": warnings}
+            blog("Готово: %s (%.1f МБ, позиций %d, компонентов %d)"
+                 % (dest, os.path.getsize(dest) / 1e6, len(data["lines"]), n))
+            for w in warnings:
+                blog("ВНИМАНИЕ: " + w)
+            status(i, "done", results[i])
+        except Exception as e:
+            blog(traceback.format_exc())
+            results[i] = {"error": str(e)}
+            status(i, "error", str(e))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return results
+
+
 # режим меди в имени файла (без меди — как раньше): ПЛАТА_Cu-open_214.step
 COPPER_SUFFIX = {"none": "", "open": "_Cu-open", "all": "_Cu-all"}
 

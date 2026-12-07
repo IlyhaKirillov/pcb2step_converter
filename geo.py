@@ -311,6 +311,79 @@ def read_step(path):
     return r.OneShape()
 
 
+def read_step_mesh(path, deflection=0.05):
+    """STEP с цветами (XCAF) -> треугольники по телам, для картинок компонентов (раздел Assembly).
+    Возвращает список тел: {"bbox": (x0, y0, z0, x1, y1, z1), "tris": [((p0, p1, p2), (r, g, b))]},
+    точки — кортежи (x, y, z) в мм, обход против часовой стрелки при взгляде снаружи тела."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.Quantity import Quantity_Color
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.XCAFDoc import XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_DocumentTool
+    try:
+        from OCP.TDF import TDF_LabelSequence
+    except ImportError:                # OCP 8.x
+        from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
+
+    doc = TDocStd_Document(TCollection_ExtendedString("doc"))
+    r = STEPCAFControl_Reader()
+    r.SetColorMode(True)
+    if r.ReadFile(path) != IFSelect_RetDone:
+        raise RuntimeError("STEP read failed: " + path)
+    r.Transfer(doc)
+    st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
+    labels = TDF_LabelSequence()
+    st.GetFreeShapes(labels)
+    shape = TopoDS_Compound()
+    b = BRep_Builder()
+    b.MakeCompound(shape)
+    for i in range(1, labels.Length() + 1):
+        b.Add(shape, st.GetShape_s(labels.Value(i)))
+    BRepMesh_IncrementalMesh(shape, deflection, False, 0.5, True)
+
+    def color_of(s):
+        c = Quantity_Color()
+        for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen):
+            if ct.GetColor(s, kind, c):
+                return (c.Red(), c.Green(), c.Blue())
+        return None
+
+    out = []
+    ex = TopExp_Explorer(shape, TopAbs_SOLID)
+    while ex.More():
+        sol = ex.Current()
+        sc = color_of(sol) or (0.6, 0.6, 0.6)
+        tris = []
+        fx = TopExp_Explorer(sol, TopAbs_FACE)
+        while fx.More():
+            f = as_face(fx.Current())
+            rgb = color_of(f) or sc
+            loc = TopLoc_Location()
+            tri = BRep_Tool.Triangulation_s(f, loc)
+            if tri is not None:
+                trsf = loc.Transformation()
+                pts = [tri.Node(i).Transformed(trsf) for i in range(1, tri.NbNodes() + 1)]
+                pts = [(p.X(), p.Y(), p.Z()) for p in pts]
+                rev = f.Orientation() == TopAbs_REVERSED
+                for i in range(1, tri.NbTriangles() + 1):
+                    a, c2, c3 = tri.Triangle(i).Get()
+                    if rev:
+                        c2, c3 = c3, c2
+                    tris.append(((pts[a - 1], pts[c2 - 1], pts[c3 - 1]), rgb))
+            fx.Next()
+        if tris:
+            xs = [p[0] for t, _ in tris for p in t]
+            ys = [p[1] for t, _ in tris for p in t]
+            zs = [p[2] for t, _ in tris for p in t]
+            out.append({"bbox": (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)), "tris": tris})
+        ex.Next()
+    return out
+
+
 def solids(shape):
     return count(shape, TopAbs_SOLID)
 

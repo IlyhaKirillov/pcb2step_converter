@@ -156,13 +156,14 @@ def _pas_str(s):
 
 
 def make_script(folder, project, log_path, pcb_path, outjob_gerber, outjob_step, libs=(), quit_after=True,
-                bom_path=None, vias_path=None):
+                bom_path=None, vias_path=None, asm_path=None):
     """Скрипт DelphiScript + проект скрипта .PrjScr. Пути вшиваются в текст.
     Порядок: Gerber с исходной платы -> обновление компонентов из библиотек (в памяти)
     -> STEP. Так шелкография остаётся как на реальной плате, а 3D-модели берутся свежие.
     outjob_step=None — только первый OutJob (Gerber для производства).
     bom_path — записать туда список компонентов платы (DumpComponents) для BOM.
-    vias_path — записать туда переходные отверстия (DumpVias)."""
+    vias_path — записать туда переходные отверстия (DumpVias).
+    asm_path — записать туда площадки и габариты компонентов (DumpAssembly) для раздела Assembly."""
     # Имя процедуры не должно совпадать со словами Delphi (Export, Program и т.п.):
     # иначе парсер AD25 выдаёт "Program name expected". Журнал передаётся в Log параметром.
     pas = r"""Procedure Log(SL : TStringList; Msg : String);
@@ -287,6 +288,81 @@ Begin
   Lst.Free;
 End;
 
+// Для раздела Assembly (read_assembly): площадки и габариты 3D-тел компонентов, мм от начала координат платы.
+// Строки через табуляцию:
+//   B  обозначение  сторона(1 — Bottom)  левый  нижний  правый  верхний  высота   — габарит 3D-тел (нет тел —
+//      по контуру компонента без надписей, высота 0)
+//   P  обозначение  X  Y  размер_X  размер_Y  форма(TShape)  поворот  слой  отверстие
+// Ошибка здесь не должна ломать выгрузку, поэтому в журнал пишется WARN, а не ERROR.
+Procedure DumpAssembly(SL : TStringList; Board : IPCB_Board; FilePath : String);
+Var
+  It    : IPCB_BoardIterator;
+  GIt   : IPCB_GroupIterator;
+  Comp  : IPCB_Component;
+  Obj   : IPCB_Primitive;
+  R     : TCoordRect;
+  Lst   : TStringList;
+  L, B, Rt, T, H : TCoord;
+  Has, Side, NP : Integer;
+Begin
+  Lst := TStringList.Create;
+  NP := 0;
+  Try
+    It := Board.BoardIterator_Create;
+    It.AddFilter_ObjectSet(MkSet(eComponentObject));
+    It.AddFilter_LayerSet(AllLayers);
+    It.AddFilter_Method(eProcessAll);
+    Comp := It.FirstPCBObject;
+    While Comp <> Nil Do
+    Begin
+      If Comp.Layer = eBottomLayer Then Side := 1 Else Side := 0;
+      Has := 0;
+      H := 0;
+      GIt := Comp.GroupIterator_Create;
+      GIt.AddFilter_ObjectSet(MkSet(ePadObject, eComponentBodyObject));
+      Obj := GIt.FirstPCBObject;
+      While Obj <> Nil Do
+      Begin
+        If Obj.ObjectId = ePadObject Then
+        Begin
+          Lst.Add('P' + #9 + Comp.Name.Text + #9 + FloatToStr(CoordToMMs(Obj.X - Board.XOrigin)) + #9 +
+                  FloatToStr(CoordToMMs(Obj.Y - Board.YOrigin)) + #9 + FloatToStr(CoordToMMs(Obj.TopXSize)) + #9 +
+                  FloatToStr(CoordToMMs(Obj.TopYSize)) + #9 + IntToStr(Obj.TopShape) + #9 +
+                  FloatToStr(Obj.Rotation) + #9 + IntToStr(Obj.Layer) + #9 + FloatToStr(CoordToMMs(Obj.HoleSize)));
+          NP := NP + 1;
+        End
+        Else
+        Begin
+          R := Obj.BoundingRectangle;
+          If (Has = 0) Or (R.Left < L) Then L := R.Left;
+          If (Has = 0) Or (R.Bottom < B) Then B := R.Bottom;
+          If (Has = 0) Or (R.Right > Rt) Then Rt := R.Right;
+          If (Has = 0) Or (R.Top > T) Then T := R.Top;
+          If Obj.OverallHeight > H Then H := Obj.OverallHeight;
+          Has := 1;
+        End;
+        Obj := GIt.NextPCBObject;
+      End;
+      Comp.GroupIterator_Destroy(GIt);
+      If Has = 0 Then
+      Begin
+        R := Comp.BoundingRectangleNoNameComment;
+        L := R.Left; B := R.Bottom; Rt := R.Right; T := R.Top;
+      End;
+      Lst.Add('B' + #9 + Comp.Name.Text + #9 + IntToStr(Side) + #9 + FloatToStr(CoordToMMs(L - Board.XOrigin)) + #9 +
+              FloatToStr(CoordToMMs(B - Board.YOrigin)) + #9 + FloatToStr(CoordToMMs(Rt - Board.XOrigin)) + #9 +
+              FloatToStr(CoordToMMs(T - Board.YOrigin)) + #9 + FloatToStr(CoordToMMs(H)));
+      Comp := It.NextPCBObject;
+    End;
+    Board.BoardIterator_Destroy(It);
+  Except
+    Log(SL, 'WARN assembly dump failed');
+  End;
+  Lst.SaveToFile(FilePath);
+  Log(SL, 'assembly pads: ' + IntToStr(NP));
+  Lst.Free;
+End;
+
 // Обновить посадочные места платы из библиотеки LibPath штатной командой
 // «Update PCB With All Footprints» (PCB:UpdateFootprints Mode=All). Она показывает окно
 // «Component(s) Update Options» — его нажимает OK программа снаружи (altium_export.py).
@@ -332,6 +408,7 @@ Begin
     Begin
 %(bom)s
 %(vias)s
+%(asm)s
 %(libs)s
     End;
     If PcbDoc <> Nil Then Client.ShowDocument(PcbDoc);
@@ -355,6 +432,7 @@ End;
        # список компонентов для BOM — с исходной платы, до обновления из библиотек
        "bom": "      DumpComponents(SL, Board, %s);" % _pas_str(bom_path) if bom_path else "",
        "vias": "      DumpVias(SL, Board, %s);" % _pas_str(vias_path) if vias_path else "",
+       "asm": "      DumpAssembly(SL, Board, %s);" % _pas_str(asm_path) if asm_path else "",
        "quit": "ResetParameters; RunProcess('Client:QuitFromEDAClient');" if quit_after else ""}
     pas_path = os.path.join(folder, "pcb_step_plus.pas")
     prj_path = os.path.join(folder, "pcb_step_plus.PrjScr")
@@ -706,25 +784,44 @@ def run(x2_exe, project, pcb_path, work_dir, copper=False, timeout=900, log=prin
     return steps[0], gerber_dir
 
 
-def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=print, bom_path=None):
+def run_production(x2_exe, project, pcb_path, work_dir, codes, timeout=900, log=print, bom_path=None,
+                   asm_path=None, step=False, libs=()):
     """Gerber и сверловка для производства (слои codes — prod_plot_codes). Плата не меняется.
     Возвращает папку, куда Altium положил файлы (внутри work_dir): Gerber — в подпапке Gerber,
-    сверловка — в подпапке NC Drill. bom_path — куда записать список компонентов для BOM."""
+    сверловка — в подпапке NC Drill. bom_path — куда записать список компонентов для BOM,
+    asm_path — площадки и габариты компонентов для Assembly (read_assembly).
+    step=True — в том же запуске ещё STEP платы (для Assembly; найти — find_step); 3D-модели перед ним
+    обновляются из библиотек libs (список компонентов и площадки пишутся раньше, с исходной платы)."""
     project, pcb_path = os.path.abspath(project), os.path.abspath(pcb_path)
     out_dir = os.path.join(work_dir, "out")
     os.makedirs(out_dir, exist_ok=True)
     log_path = os.path.join(work_dir, "altium_log.txt")
     job = os.path.join(work_dir, "pcb_step_plus_production.OutJob")
     make_prod_outjob(job, pcb_path, out_dir, codes)
+    jobs = [job]
+    job_s = None
+    if step:
+        job_s = os.path.join(work_dir, "pcb_step_plus_step.OutJob")
+        make_outjob(job_s, pcb_path, out_dir, gerber=False, step=True)
+        jobs.append(job_s)
+    libs = [l for l in libs if os.path.exists(l)] if step else []
     tmp_prj = os.path.join(work_dir, "pcb_step_plus_tmp.PrjPcb")
-    make_temp_project(tmp_prj, pcb_path, [job])
-    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job, None, bom_path=bom_path)
+    make_temp_project(tmp_prj, pcb_path, jobs, libs)
+    prj = make_script(work_dir, tmp_prj, log_path, pcb_path, job, job_s, libs, bom_path=bom_path,
+                      asm_path=asm_path)
     txt = _run_altium(x2_exe, prj, log_path, timeout, log)
     gtl = glob.glob(os.path.join(out_dir, "**", "*.GTL"), recursive=True) + \
         glob.glob(os.path.join(out_dir, "**", "*.GBL"), recursive=True)
     if not gtl:
         raise RuntimeError("Altium не создал Gerber. Журнал:\n" + txt)
     return out_dir
+
+
+def find_step(out_dir):
+    """STEP, который Altium положил в папку выгрузки, или None."""
+    steps = glob.glob(os.path.join(out_dir, "**", "*.step"), recursive=True) + \
+        glob.glob(os.path.join(out_dir, "**", "*.stp"), recursive=True)
+    return steps[0] if steps else None
 
 
 def _run_altium(x2_exe, prj, log_path, timeout, log):
@@ -789,4 +886,30 @@ def read_vias(path):
                 out.append(tuple(float(x.replace(",", ".")) for x in f[:4]))
             except ValueError:
                 pass
+    return out
+
+
+def read_assembly(path):
+    """asm.txt (DumpAssembly) -> {обозначение: {"side": 0|1, "box": (x1, y1, x2, y2), "h": высота, "pads": [...]}},
+    площадка — dict(x, y, sx, sy, shape, rot, layer, hole), всё в мм. Нет файла — {}."""
+    if not os.path.exists(path):
+        return {}
+    raw = open(path, "rb").read()
+    txt = raw.decode("utf-8-sig") if raw.startswith(b"\xef\xbb\xbf") else raw.decode("mbcs", "replace")
+
+    def num(x):
+        return float(x.replace(",", "."))
+    out = {}
+    for line in txt.splitlines():
+        f = line.split("\t")
+        try:
+            if f[0] == "B" and len(f) >= 8:
+                c = out.setdefault(f[1], {"pads": []})
+                c.update(side=int(f[2]), box=tuple(num(x) for x in f[3:7]), h=num(f[7]))
+            elif f[0] == "P" and len(f) >= 10:
+                out.setdefault(f[1], {"pads": []})["pads"].append(dict(
+                    x=num(f[2]), y=num(f[3]), sx=num(f[4]), sy=num(f[5]), shape=int(f[6]),
+                    rot=num(f[7]), layer=int(f[8]), hole=num(f[9])))
+        except ValueError:
+            pass
     return out
