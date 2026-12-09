@@ -15,8 +15,22 @@ import ctypes
 import glob
 import os
 import subprocess
+import threading
 import time
 from ctypes import wintypes
+
+# Остановка выгрузки кнопкой «✕» в окне: событие ставит окно, его проверяют этапы выгрузки.
+# Altium и транслятор NX прерываются сразу (процесс завершается), начатая сборка STEP дорабатывает.
+CANCEL = threading.Event()
+
+
+class Cancelled(RuntimeError):
+    """Выгрузка остановлена пользователем."""
+
+
+def check_cancel():
+    if CANCEL.is_set():
+        raise Cancelled("Остановлено пользователем")
 
 # Коды слоёв в OutJob (Plot.Set), проверены по расширениям получившихся файлов
 LAYER_CODES = {
@@ -854,6 +868,11 @@ def _run_altium(x2_exe, prj, log_path, timeout, log):
         log(msg)
     while time.time() - t0 < timeout:
         time.sleep(1)
+        if CANCEL.is_set():
+            # свой экземпляр Altium с временным проектом — закрываем без сохранения, проект не тронут
+            proc.kill()
+            log("Altium остановлен по кнопке «✕»")
+            raise Cancelled("Остановлено пользователем")
         err = handle_dialogs(seen, dlog)
         if err:
             raise RuntimeError("Altium показал ошибку и остановился:\n%s\n\n"

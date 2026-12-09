@@ -458,3 +458,38 @@ def rep_bbox(sf, rep_id):
     if not xs:
         return None
     return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+def dedupe_styles(path, out_path, round_numbers=True):
+    """Одна цепочка стиля на цвет (v2.1, «одно тело»): OpenCASCADE пишет на каждый STYLED_ITEM
+    свою цепочку PRESENTATION_STYLE_ASSIGNMENT -> ... -> COLOUR_RGB (7 сущностей). Все STYLED_ITEM
+    одного цвета переводятся на одну цепочку, лишние удаляются. Возвращает число цветов."""
+    sf = StepFile(path)
+    ents = sf.ents
+
+    def colour_key(psa):
+        for i in sf.closure([psa]):
+            b = ents[i]
+            if etype(b) == "COLOUR_RGB":
+                return tuple(round(float(v), 4) for v in re.findall(r"[-\d.E+]+", b.split(",", 1)[1]))
+        return None
+
+    chain, remap = {}, {}
+    for i in sf.of_type("PRESENTATION_STYLE_ASSIGNMENT"):
+        k = colour_key(i)
+        if k is None:
+            continue
+        if k in chain:
+            remap[i] = chain[k]
+        else:
+            chain[k] = i
+    if remap:
+        for i in sf.of_type("STYLED_ITEM"):
+            ents[i] = _REF_RE.sub(lambda m: "#%d" % remap.get(int(m.group(1)), int(m.group(1))), ents[i])
+        for i in remap:
+            del ents[i]
+        sf.remove_unreferenced({"SURFACE_STYLE_USAGE", "SURFACE_SIDE_STYLE", "SURFACE_STYLE_FILL_AREA",
+                                "FILL_AREA_STYLE", "FILL_AREA_STYLE_COLOUR", "COLOUR_RGB",
+                                "PRESENTATION_STYLE_ASSIGNMENT", "DRAUGHTING_PRE_DEFINED_COLOUR"})
+    sf.write(out_path, round_numbers=round_numbers)
+    return len(chain)

@@ -26,11 +26,12 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
 COPPER_NAMES = {"none": "Нет", "open": "Открытая (без маски)", "all": "Вся (и под маской)"}
+ORIGIN_NAMES = {"corner": "угол платы снизу", "altium": "как в Altium"}
 AS_ALTIUM = "Как в Altium"
 CUSTOM = "Свой цвет"
 MIXED = "разные"                 # в поле «Цвет платы», когда у выделенных плат цвета разные
@@ -103,6 +104,13 @@ HELP = {
         "Мелкие via (0.3–0.6 мм) не вырезаются, чтобы не утяжелять файл: при включённой меди на их месте "
         "тёмная точка.",
     ],
+    "one_body": "Делает модель платы легче для сборок в CAD.\n\n"
+                "Без оптимизации в модели сотни отдельных тел: каждая надпись, дорожка и каждая часть "
+                "компонента. С оптимизацией плата вместе с медью и надписями — одно тело, а каждый "
+                "компонент — тоже одно тело. Сборка открывается быстрее, компонент выделяется целиком.\n\n"
+                "Выгрузка при этом дольше: на 1–2 минуты, у большой платы с медью — до 5–6 минут.\n\n"
+                "Начало координат: «угол платы снизу» — ноль в углу платы на нижней стороне; "
+                "«как в Altium» — как в проекте Altium.",
     "thickness": "Толщина платы считается из стека слоёв Altium (Design » Layer Stack Manager) "
                  "сразу при добавлении платы в список: медь + диэлектрик + маска, как в 3D-модели Altium. "
                  "После выгрузки в списке остаётся толщина из готовой модели.\n\n"
@@ -375,7 +383,7 @@ class App(tk.Tk):
             pass                                             # без иконки программа тоже работает
         ui_style.apply_style(self, resource)
         self.geometry("1340x800")
-        self.minsize(1160, 680)
+        self.minsize(900, 560)
         self.opt = load_settings()
         last = load_last()
         self.q = queue.Queue()
@@ -402,14 +410,33 @@ class App(tk.Tk):
         self.nav.add("assembly", "Assembly", "помощник пайки")
         body = ttk.Frame(main, padding=(16, 14, 16, 12))
         body.pack(side="left", fill="both", expand=True)
-        body.columnconfigure(0, weight=1)
-        body.columnconfigure(1, weight=0, minsize=420)
-        body.rowconfigure(2, weight=1)
         pad = {"padx": 6, "pady": 4}
+        # Области окна разделены перегородками, их тянут мышью (курсор — стрелка):
+        #   vpaned (по вертикали): сверху платы, настройки и стек; снизу кнопка и журнал;
+        #   paned (по горизонтали): слева платы и настройки, справа стек слоёв / сборка;
+        #   lpaned (по вертикали): список плат и настройки.
+        # У каждой области свой минимум; настройки, если не помещаются, листаются (ui_style.ScrollArea).
+        # Положение перегородок и размер окна запоминаются в last.json при закрытии (save_layout).
+        def pw(parent, orient):
+            return tk.PanedWindow(parent, orient=orient, bg=BRT["bg"], bd=0, sashwidth=12, sashrelief="flat",
+                                  opaqueresize=True, sashcursor="sb_h_double_arrow" if orient == "horizontal"
+                                  else "sb_v_double_arrow")
+        self.vpaned = pw(body, "vertical")
+        self.vpaned.pack(fill="both", expand=True)
+        self.paned = pw(self.vpaned, "horizontal")
+        act = ttk.Frame(self.vpaned)
+        self.vpaned.add(self.paned, minsize=260, stretch="always")
+        self.vpaned.add(act, minsize=110, stretch="never")
+        self.lpaned = pw(self.paned, "vertical")
+        right = ttk.Frame(self.paned)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(0, weight=1)
+        self.paned.add(self.lpaned, minsize=420, stretch="always")
+        self.paned.add(right, minsize=260, width=420, stretch="never")
 
         # ---- карточка «Платы»: список, выгружаются по очереди ----
-        c_boards, ib = ui_style.card(body, "Платы", HELP["boards"], help_icon)
-        c_boards.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        c_boards, ib = ui_style.card(self.lpaned, "Платы", HELP["boards"], help_icon)
+        self.lpaned.add(c_boards, minsize=110, stretch="always")
         self.btn_clear = ttk.Button(ib.head, text="Очистить", command=self.clear_jobs)
         self.btn_clear.pack(side="right")
         self.btn_del = ttk.Button(ib.head, text="Убрать", command=self.remove_selected)
@@ -449,14 +476,14 @@ class App(tk.Tk):
         self.project_font = tkfont.nametofont("TkDefaultFont")
 
         # ---- карточка «Стек слоёв»: предпросмотр выбранной платы ----
-        c_stack, ist = ui_style.card(body, "Стек слоёв", HELP["thickness"], help_icon)
-        c_stack.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        c_stack, ist = ui_style.card(right, "Стек слоёв", HELP["thickness"], help_icon)
+        c_stack.grid(row=0, column=0, sticky="nsew")
         self.stack_view = ui_style.StackView(ist, self.thickness_bad, width=390, height=300)
         self.stack_view.pack(fill="both", expand=True)
         # в разделе Assembly на том же месте — готовый HTML выбранной платы (set_mode меняет карточки)
         self.c_stack = c_stack
-        self.c_asm, ia = ui_style.card(body, "Сборка", HELP["asm_view"], help_icon)
-        self.c_asm.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        self.c_asm, ia = ui_style.card(right, "Сборка", HELP["asm_view"], help_icon)
+        self.c_asm.grid(row=0, column=0, sticky="nsew")
         self.asm_view = ui_style.AsmView(ia, on_open=lambda: self.open_selected(self.open_html),
                                          on_folder=lambda: self.open_selected(self.open_html_folder))
         self.asm_view.pack(fill="both", expand=True)
@@ -464,8 +491,11 @@ class App(tk.Tk):
         self.asm_cache = {}                  # путь HTML -> (время изменения, сводка assembly.read_summary)
 
         # ---- карточка «Настройки» ----
-        c_set, frm = ui_style.card(body, "Настройки")
-        c_set.grid(row=1, column=0, sticky="nsew", padx=(0, 12), pady=(12, 0))
+        c_set, set_area = ui_style.card(self.lpaned, "Настройки")
+        self.lpaned.add(c_set, minsize=110, stretch="never")
+        self.set_scroll = ui_style.ScrollArea(set_area)
+        self.set_scroll.pack(fill="both", expand=True)
+        frm = self.set_scroll.body
         frm.columnconfigure(1, weight=1)
 
         # версия Altium Designer: AD25/24/23 (путь из реестра или стандартный) или свой X2.EXE
@@ -563,8 +593,30 @@ class App(tk.Tk):
         ttk.Label(cu_row, text="крепёжные via вырезаются всегда",
                   style="Muted.TLabel").pack(side="left", padx=8)
 
-        opts = ttk.Frame(frm, style="Card.TFrame")
-        opts.grid(row=10, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        opts_all = ttk.Frame(frm, style="Card.TFrame")
+        opts_all.grid(row=10, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        # «одно тело» и начало координат (v2.1)
+        body_row = ttk.Frame(opts_all, style="Card.TFrame")
+        body_row.pack(side="top", anchor="w", pady=(0, 6))
+        self.v_one = tk.BooleanVar(value=last.get("one_body", bool(self.opt.get("one_body", True))))
+        ttk.Checkbutton(body_row, text="Оптимизация платы и тел компонентов", variable=self.v_one,
+                        command=self.update_origin_state, style="Card.TCheckbutton").pack(side="left")
+        help_icon(body_row, HELP["one_body"], bg=BRT["card"]).pack(side="left", padx=(4, 18))
+        ttk.Label(body_row, text="Начало координат:", style="Card.TLabel").pack(side="left")
+        self.v_origin = tk.StringVar(value=ORIGIN_NAMES.get(last.get("origin", self.opt.get("origin", "corner")),
+                                                            ORIGIN_NAMES["corner"]))
+        self.cb_origin = ttk.Combobox(body_row, textvariable=self.v_origin, state="readonly", width=18,
+                                      values=list(ORIGIN_NAMES.values()))
+        self.cb_origin.pack(side="left", padx=(6, 0))
+        # предупреждение о времени — видно, только когда оптимизация включена
+        self.lbl_one = tk.Label(opts_all, fg="#b35c00", bg=BRT["card"], justify="left", anchor="w",
+                                font=(ui_style.FONT, 9),
+                                text="Выгрузка дольше: +1–2 мин на небольшую плату, до +5–6 мин на большую "
+                                     "с медью «вся».")
+        self.lbl_one.pack(side="top", anchor="w", pady=(0, 6))
+        self.update_origin_state()
+        opts = ttk.Frame(opts_all, style="Card.TFrame")
+        opts.pack(side="top", anchor="w")
         self.v_models = tk.BooleanVar(value=last.get("update_models", bool(self.opt.get("update_models", True))))
         ttk.Checkbutton(opts, text="Обновить 3D-модели из библиотек", variable=self.v_models,
                         style="Card.TCheckbutton").pack(side="left")
@@ -632,18 +684,21 @@ class App(tk.Tk):
         self.asm_rows += [w for w in self.step_rows if 4 <= int(w.grid_info()["row"]) <= 6]
 
         # ---- кнопка, прогресс и журнал ----
-        act = ttk.Frame(body)
-        act.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(12, 0))
         act.columnconfigure(1, weight=1)
         act.rowconfigure(1, weight=1)
         self.btn = ttk.Button(act, text="Выгрузить в STEP", style="Accent.TButton", command=self.start)
         self.btn.grid(row=0, column=0, sticky="w")
         self.bar = ttk.Progressbar(act, mode="determinate", value=0)   # в покое пустая
         self.bar.grid(row=0, column=1, sticky="ew", padx=(16, 0))
+        # остановка выгрузки — справа, напротив кнопки выгрузки; активна только во время работы
+        self.btn_stop = ttk.Button(act, text="✕", width=3, command=self.stop)
+        self.btn_stop.grid(row=0, column=2, sticky="e", padx=(12, 0))
+        self.btn_stop.state(["disabled"])
+        Tooltip(self.btn_stop, "Остановить выгрузку")
         self.txt = tk.Text(act, height=8, wrap="word", state="disabled", font=("Consolas", 9),
                            bg=BRT["card"], relief="flat", highlightthickness=1,
                            highlightbackground=BRT["line"], highlightcolor=BRT["blue"], padx=8, pady=6)
-        self.txt.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
+        self.txt.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
 
         # платы из прошлого запуска — после того как созданы все виджеты (нужна панель стека)
         saved_colors = last.get("job_colors", {})
@@ -665,6 +720,53 @@ class App(tk.Tk):
                                     " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
         self.set_mode(last.get("mode") if last.get("mode") in ("step", "gerber", "assembly") else "step")
         self.after(200, self.poll)
+        # размер окна и перегородки — как при прошлом закрытии
+        self.restore_layout(last.get("layout") or {})
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ---------- размеры окна и перегородок (last.json, ключ layout) ----------
+    def restore_layout(self, lay):
+        g = lay.get("geometry")
+        if g:
+            try:
+                self.geometry(g)
+            except tk.TclError:
+                pass
+        if lay.get("zoomed"):
+            self.state("zoomed")
+
+        def place():
+            # перегородки ставятся, когда окно уже нарисовано в своём размере
+            self.update_idletasks()
+            for pw, key, idx in ((self.vpaned, "v", 1), (self.paned, "h", 0), (self.lpaned, "l", 1)):
+                v = (lay.get("sash") or {}).get(key)
+                if isinstance(v, int):
+                    if idx == 0:
+                        pw.sash_place(0, v, 0)
+                    else:
+                        pw.sash_place(0, 0, v)
+        # второй раз — после того как окно и раздел окончательно разложились (иначе съезжает на 10–20 px)
+        self.after(150, place)
+        self.after(500, place)
+
+    def on_close(self):
+        if self.busy() and not messagebox.askyesno(
+                APP_TITLE, "Идёт выгрузка. Закрыть программу? Выгрузка прервётся.", icon="warning", default="no"):
+            return
+        try:
+            d = load_last()
+            sash = {"v": self.vpaned.sash_coord(0)[1], "h": self.paned.sash_coord(0)[0],
+                    "l": self.lpaned.sash_coord(0)[1]}
+            zoomed = self.state() == "zoomed"
+            if zoomed:
+                self.state("normal")         # чтобы запомнить обычный размер окна, а не развёрнутый
+                self.update_idletasks()
+            d["layout"] = {"geometry": self.geometry(), "zoomed": zoomed, "sash": sash}
+            save_last(d)
+        except Exception:
+            pass                             # размеры не запомнились — не мешать закрытию
+        altium_export.CANCEL.set()           # Altium и NX этой выгрузки не оставлять висеть
+        self.destroy()
 
     # ---------- версия Altium Designer ----------
     def init_altium(self, last):
@@ -748,6 +850,14 @@ class App(tk.Tk):
         if log:
             self.log("Altium: %s (%s)" % (path, text))
 
+    def update_origin_state(self):
+        # начало координат переносится только в режиме «одно тело»
+        self.cb_origin.configure(state="readonly" if self.v_one.get() else "disabled")
+        if self.v_one.get():
+            self.lbl_one.pack(side="top", anchor="w", pady=(0, 6), after=self.lbl_one.master.winfo_children()[0])
+        else:
+            self.lbl_one.pack_forget()
+
     def update_prt_hint(self):
         if self.v_fmt["prt"].get() and self.mode == "step":
             self.lbl_prt.grid()
@@ -780,6 +890,7 @@ class App(tk.Tk):
             self.c_stack.grid()
         self.fit_project_column()
         self.update_prt_hint()
+        self.set_scroll.refresh()            # строки настроек сменились — нужна ли прокрутка
         # проверка толщины есть только в разделе STEP — перекрасить строки и стек
         for i, iid in enumerate(self.tree.get_children()):
             tags = [t for t in self.tree.item(iid, "tags") if t in ("ok", "warn")]
@@ -1216,6 +1327,8 @@ class App(tk.Tk):
             return
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
         opt["copper"] = next((k for k, n in COPPER_NAMES.items() if n == self.v_copper.get()), "none")
+        opt["one_body"] = self.v_one.get()
+        opt["origin"] = next((k for k, n in ORIGIN_NAMES.items() if n == self.v_origin.get()), "corner")
         if not opt["formats"]:
             messagebox.showerror(APP_TITLE, "Выберите хотя бы один формат")
             return
@@ -1273,7 +1386,8 @@ class App(tk.Tk):
             messagebox.showerror(APP_TITLE, "Библиотека 3D-моделей не найдена:\n" + opt["models_library"])
             return
         self.save_state(jobs, out_user, models_library=opt["models_library"], update_models=opt["update_models"],
-                        formats=[k for k in ("214", "242", "prt") if self.v_fmt[k].get()], copper=opt["copper"])
+                        formats=[k for k in ("214", "242", "prt") if self.v_fmt[k].get()], copper=opt["copper"],
+                        one_body=opt["one_body"], origin=opt["origin"])
         # прогресс: у каждой платы два шага — Altium и сборка
         self.launch(jobs, 2, core.run_batch, out_user, opt)
 
@@ -1352,6 +1466,7 @@ class App(tk.Tk):
         self.run_mode = self.mode
         for i in range(len(jobs)):
             self.set_row(i, status="ждёт")
+        altium_export.CANCEL.clear()
         self.set_busy(True)
         self.bar.configure(mode="determinate", maximum=steps_per_job * len(jobs), value=0)
         self.log("-" * 60)
@@ -1375,7 +1490,22 @@ class App(tk.Tk):
         # цвет во время выгрузки не меняем: очередь уже ушла с прежними цветами
         for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear, self.cb_color, self.btn_color):
             b.state(st)
+        self.btn_stop.state(["!disabled"] if busy else ["disabled"])
         self.nav.configure(cursor="watch" if busy else "")
+
+    def stop(self):
+        """Кнопка «✕»: после подтверждения остановить выгрузку. Altium и NX прерываются сразу,
+        начатая сборка STEP текущей платы дорабатывает, остальные платы не выгружаются."""
+        if not self.busy() or altium_export.CANCEL.is_set():
+            return
+        if not messagebox.askyesno(APP_TITLE, "Остановить выгрузку?\n\n"
+                                   "Altium и NX будут закрыты сразу. Если сейчас собирается STEP, сборка "
+                                   "этой платы закончится (до нескольких минут), остальные платы "
+                                   "выгружены не будут.", icon="warning", default="no"):
+            return
+        altium_export.CANCEL.set()
+        self.btn_stop.state(["disabled"])
+        self.log("Остановка выгрузки по кнопке «✕»…")
 
     def busy(self):
         return self.worker is not None and self.worker.is_alive()
@@ -1413,6 +1543,9 @@ class App(tk.Tk):
             self.bar.step(1)
         elif state == "error":
             self.set_row(i, status="ошибка", tag="bad")
+            self.bar.step(1)
+        elif state == "cancelled":
+            self.set_row(i, status="остановлено", tag="warn")
             self.bar.step(1)
 
     def finish(self, results, error):
@@ -1452,7 +1585,9 @@ class App(tk.Tk):
         body = ttk.Frame(dlg, padding=(22, 18), style="Card.TFrame")
         body.pack(fill="both", expand=True)
         ok = sum(1 for r in results if r and "error" not in r)
-        ttk.Label(body, text="Готово: %d из %d" % (ok, len(results)), style="CardTitle.TLabel",
+        stopped = any(r and r.get("cancelled") for r in results)
+        ttk.Label(body, text=("Выгрузка остановлена, процессы не закончены. Готово: %d из %d" if stopped
+                              else "Готово: %d из %d") % (ok, len(results)), style="CardTitle.TLabel",
                   font=(ui_style.FONT, 13, "bold")).pack(anchor="w", pady=(0, 6))
         F = ui_style.FONT
         any_bad = False
@@ -1461,6 +1596,10 @@ class App(tk.Tk):
             tk.Frame(body, height=1, bg=BRT["line"]).pack(fill="x", pady=8)
             ttk.Label(body, text=core.board_name(pcb), style="Card.TLabel",
                       font=(F, 10, "bold")).pack(anchor="w")
+            if r.get("cancelled"):
+                tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
+                         font=(F, 9), text=r["error"][:1].upper() + r["error"][1:]).pack(anchor="w")
+                continue
             if "error" in r:
                 tk.Label(body, fg=BRT["red"], bg=BRT["card"], justify="left", wraplength=540, anchor="w",
                          font=(F, 9), text="Ошибка: " + r["error"]).pack(anchor="w")
@@ -1542,8 +1681,16 @@ def main():
         ap.add_argument("--assembly", action="store_true",
                         help="HTML-помощник пайки вместо STEP (файл: --out\\<проект>_Assembly\\<плата>_Assembly.html "
                              "или <проект>\\Production\\<проект>_Assembly\\...)")
+        ap.add_argument("--layers", action="store_true",
+                        help="как до v2.1: медь и шелкография отдельными поверхностями, компоненты по телам Altium")
+        ap.add_argument("--origin", choices=["corner", "altium"],
+                        help="начало координат: corner — угол платы снизу, altium — как в Altium")
         a = ap.parse_args()
         opt["copper"] = a.copper or core.copper_mode(opt)
+        if a.layers:
+            opt["one_body"] = False
+        if a.origin:
+            opt["origin"] = a.origin
         if a.formats:
             opt["formats"] = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
         if a.lib:

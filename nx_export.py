@@ -77,15 +77,31 @@ def step_to_prt(step_path, prt_path, nx_dir=None, log=print, timeout=3600):
     env.update({"UGII_BASE_DIR": nx, "STEP214UG_DIR": tdir + "\\", "ROSE_DB": tdir + "\\", "ROSE": tdir + "\\",
                 "PATH": os.path.join(nx, "nxbin") + ";" + env.get("PATH", "")})
     log("NX: конвертация в PRT (%s), это несколько минут" % os.path.basename(nx))
-    r = subprocess.run([os.path.join(tdir, "step214ug.exe"), step_path, "o=" + prt_path, "l=" + log_path,
-                        "d=" + os.path.join(tdir, "step214ug.def")],
-                       env=env, capture_output=True, timeout=timeout,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    err = (r.stdout + r.stderr).decode("cp866", "replace")
+    import time
+    import altium_export
+    proc = subprocess.Popen([os.path.join(tdir, "step214ug.exe"), step_path, "o=" + prt_path, "l=" + log_path,
+                             "d=" + os.path.join(tdir, "step214ug.def")],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    t0 = time.time()
+    while True:
+        try:
+            out, errb = proc.communicate(timeout=1)
+            break
+        except subprocess.TimeoutExpired:
+            # кнопка «✕» в окне или таймаут — транслятор завершается
+            if altium_export.CANCEL.is_set() or time.time() - t0 > timeout:
+                proc.kill()
+                proc.communicate()
+                if altium_export.CANCEL.is_set():
+                    raise altium_export.Cancelled("Остановлено пользователем")
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+
+    err = (out + errb).decode("cp866", "replace")
     if not os.path.exists(prt_path):
         if "License" in err:
             raise RuntimeError("NX не выдал лицензию: " + " ".join(err.split())[:300])
-        raise RuntimeError("Транслятор NX не создал PRT (код %d): %s" % (r.returncode, " ".join(err.split())[:300]))
+        raise RuntimeError("Транслятор NX не создал PRT (код %d): %s" % (proc.returncode, " ".join(err.split())[:300]))
     # итог из журнала транслятора
     if os.path.exists(log_path):
         with open(log_path, encoding="cp1251", errors="replace") as f:

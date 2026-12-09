@@ -33,6 +33,8 @@ DEFAULTS = {
     "silk_thickness_mm": 0.03,
     "copper_thickness_mm": 0.035,
     "copper": "none",               # медь внешних слоёв: "none", "open" — открытая (площадки), "all" — и под маской
+    "one_body": True,               # плата с медью и шелкографией — одно тело, каждый компонент — одно тело (v2.1)
+    "origin": "corner",             # начало координат (только с one_body): "corner" — угол платы снизу, "altium" — как в Altium
     "single_object": True,          # одна деталь без дерева тел
     "keep_component_curves": False,  # каркасные линии из моделей Altium
     "arc_split_deg": 10.0,
@@ -187,6 +189,19 @@ def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
         del sf
         board = geo.read_step(bpath)
         (zt, top2d), (zb, bot2d) = board_planes(board)
+        if opt.get("one_body") and not geo.is_valid(board):
+            # Тело платы Altium бывает некорректным (VCU_2027: паз из трёх касающихся вырезов).
+            # Старый путь отдаёт его как есть — NX чинит сам; после впечатывания такое тело не читается
+            # ни OpenCASCADE, ни NX (становится листовым). Плата — выдавленный контур, поэтому строим её
+            # заново из нижней грани (касающиеся вырезы сливаются) и сверяем объём.
+            prism = geo.board_prism(bot2d, zb, zt - zb)
+            v0, v1 = geo.volume(board), geo.volume(prism)
+            if geo.is_valid(prism) and abs(v1 - v0) <= 0.005 * abs(v0):
+                board = prism
+                log("  тело платы Altium некорректно — построено заново по контуру (объём совпал)")
+            else:
+                log("  ВНИМАНИЕ: тело платы Altium некорректно, исправить не удалось (объём %.0f против %.0f мм3)"
+                    % (v1, v0))
 
         gb = find_gerbers(gerber_dir)
         if "silk_top" not in gb and "silk_bot" not in gb:
@@ -211,8 +226,20 @@ def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
         base_rgb = opt.get("board_color") or altium_rgb
         traces_rgb = lighter(base_rgb, opt.get("traces_lighten", 0.35)) if base_rgb else colors["Traces"]
 
+        one = opt.get("one_body", False)
+        regions = []        # one_body: (приоритет, грани на поверхности платы, цвет)
+        PRIORITY = ("Silk", "Copper_Top_Pads", "Copper_Bottom_Pads", "Copper_Top_Traces",
+                    "Copper_Bottom_Traces", "Via")
+
         def add_layer(lname, shape, z0, t, color, up=1, as_surface=False):
             if shape is None:
+                return
+            if one:
+                # участок впечатывается прямо в грань платы (z = поверхность платы)
+                fs = [geo.as_face(geo.translate(f, 0, 0, zt if up > 0 else zb)) for f in geo.faces(shape)]
+                prio = next(k for k, p in enumerate(PRIORITY) if lname.startswith(p))
+                regions.append((prio, fs, tuple(color)))
+                log("  %s: %d контуров" % (lname, len(fs)))
                 return
             if as_surface:
                 # поверхность на внешней стороне слоя: сверху z0 + t, снизу z0
@@ -232,11 +259,14 @@ def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
             # крупные via (крепёж) — настоящие отверстия: тело платы режется и заменяет тело Altium
             log("Отверстия via в плате: %d (от %.1f мм)" % (len(big), opt.get("via_cut_min_mm", 1.0)))
             cut_board = geo.cut(board, via_holes(big, zb - 1.0, zt - zb + 2.0))
+            if one:
+                board = cut_board
             p = os.path.join(tmp, "Board.step")
             geo.write_step(cut_board, p)
             layers.append({"path": p, "name": "Board", "rgb": tuple(board_rgb or altium_rgb or (0.0, 0.5, 0.0))})
             drop_rep = rep
-        del board
+        if not one:
+            del board
         if vias:
             # медь и шелкография не заходят в отверстия via
             holes2d = [geo.disk(x, y, h) for x, y, h, _ in vias]
@@ -279,6 +309,13 @@ def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
                 z0 = z_silk if up > 0 else z_silk - t
                 add_layer("Silk_" + suffix, silk, z0, t, colors["Silk"], up, as_surface)
 
+        if one:
+            build_one_body(step_path, board, regions, bb, tuple(board_rgb or altium_rgb or (0.0, 0.5, 0.0)),
+                           out_path, name, opt, log, tmp)
+            thickness = zt - zb
+            log("Готово: %s (%.1f МБ), толщина платы %.2f мм"
+                % (out_path, os.path.getsize(out_path) / 1e6, thickness))
+            return {"path": out_path, "thickness_mm": thickness}
         log("Сборка итогового STEP")
         step_merge.merge(step_path, layers, out_path, name,
                          single_rep=opt["single_object"], drop_curves=not opt["keep_component_curves"],
@@ -289,6 +326,46 @@ def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
         return {"path": out_path, "thickness_mm": thickness}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def build_one_body(step_path, board, regions, bb, board_rgb, out_path, name, opt, log, tmp):
+    """Режим «одно тело» (v2.1): медь, шелкография и via впечатываются цветными участками в грани
+    платы (одно тело), тела каждой детали STEP Altium сливаются в одно, всё пишется через XCAF
+    одной деталью с цветом граней. Начало координат — угол платы снизу (opt["origin"] = "corner")."""
+    regions = [(fs, rgb) for _, fs, rgb in sorted(regions, key=lambda r: r[0])]
+    log("Плата одним телом: впечатывание %d контуров" % sum(len(fs) for fs, _ in regions))
+    solid, cols = geo.imprint(board, regions, board_rgb)
+    log("  плата: %d граней" % len(cols))
+    if not geo.is_valid(solid):
+        log("  ВНИМАНИЕ: тело платы после впечатывания некорректно — CAD может открыть его поверхностью")
+    log("Компоненты: слияние тел каждой модели")
+    doc, parts = geo.read_step_parts(step_path)
+    comps, fused, failed = [], 0, 0
+    for bodies, fcols, b in parts:
+        if (all(abs(b[i] - bb[i]) < 0.05 for i in (0, 1, 3, 4)) and b[5] - b[2] <= 5.0):
+            continue                                # тело платы Altium — заменено своим
+        try:
+            nb, nc = geo.fuse_part(bodies, fcols)
+            if len(nb) < len(bodies):
+                fused += 1
+        except Exception as e:
+            nb, nc = bodies, fcols
+            failed += 1
+            log("  ВНИМАНИЕ: тела модели у x=%.1f, y=%.1f не слились (%s) — оставлены как есть"
+                % ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, e))
+        comps.append((nb, nc))
+    log("  моделей %d, слито из нескольких тел %d, не слилось %d, тел всего %d"
+        % (len(comps), fused, failed, 1 + sum(len(p[0]) for p in comps)))
+    offset = (0.0, 0.0, 0.0)
+    if opt.get("origin", "corner") == "corner":
+        offset = (-bb[0], -bb[1], -bb[2])
+        log("Начало координат: угол платы снизу (сдвиг %.3f, %.3f, %.3f мм)" % offset)
+    raw = os.path.join(tmp, "one_body.step")
+    log("Запись STEP")
+    geo.write_step_parts(raw, [([solid], cols)] + comps, name, offset)
+    del doc
+    n = step_merge.dedupe_styles(raw, out_path, round_numbers=opt.get("round_numbers", True))
+    log("  цветов: %d" % n)
 
 
 def _altium_exe(opt):
@@ -344,6 +421,20 @@ def run_project(project, pcb, out, opt, log):
         shutil.rmtree(work, ignore_errors=True)
 
 
+STOPPED = "не выполнено: выгрузка остановлена кнопкой «✕»"
+
+
+def _stopped(results, i, status, e=None):
+    """Плата i не сделана из-за остановки. Если STEP уже сохранён (остановлен только NX), это пишется."""
+    msg = STOPPED
+    if e is not None and "Уже сохранено" in str(e):
+        # остановка внутри сборки бывает только перед NX или во время NX: STEP есть, PRT нет
+        msg = ("не закончено: NX PRT не сделан, выгрузка остановлена кнопкой «✕»\n\nУже сохранено:"
+               + str(e).split("Уже сохранено:", 1)[1])
+    results[i] = {"error": msg, "cancelled": True}
+    status(i, "cancelled")
+
+
 def _wait_altium_closed(seconds=60):
     """Altium после выхода ещё несколько секунд висит в процессах — ждём перед следующей платой."""
     t0 = time.time()
@@ -372,12 +463,20 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
     pool = ThreadPoolExecutor(max_workers=1)     # одна сборка за раз: OCP грузит процессор и память
 
     def build_job(i, project, board, step, gdir, work, blog, jopt):
+        if altium_export.CANCEL.is_set():
+            _stopped(results, i, status)
+            shutil.rmtree(work, ignore_errors=True)
+            return
         status(i, "build")
         try:
             out_dir = out or os.path.dirname(project)
             results[i] = build_formats(step, gdir, out_dir, board, jopt, blog, work)
             status(i, "done", results[i])
         except Exception as e:
+            if altium_export.CANCEL.is_set():
+                blog("Остановлено: " + str(e).splitlines()[0])
+                _stopped(results, i, status, e)
+                return
             blog(traceback.format_exc())
             results[i] = {"error": str(e)}
             status(i, "error", str(e))
@@ -391,6 +490,9 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
             jopt = dict(opt)
             if opt.get("board_colors"):                  # окно: свой цвет у каждой платы
                 jopt["board_color"] = opt["board_colors"][i]
+            if altium_export.CANCEL.is_set():
+                _stopped(results, i, status)
+                continue
             if i > 0 and not _wait_altium_closed():
                 msg = "Altium не закрылся после предыдущей платы — выгрузка пропущена"
                 results[i] = {"error": msg}
@@ -401,8 +503,11 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
             try:
                 step, gdir = altium_stage(x2, project, pcb, work, jopt, blog)
             except Exception as e:
-                blog(traceback.format_exc())
                 shutil.rmtree(work, ignore_errors=True)
+                if altium_export.CANCEL.is_set():
+                    _stopped(results, i, status)
+                    continue
+                blog(traceback.format_exc())
                 results[i] = {"error": str(e)}
                 status(i, "error", str(e))
                 continue
@@ -435,6 +540,9 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
     for i, (project, pcb) in enumerate(jobs):
         board = board_name(pcb)
         blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+        if altium_export.CANCEL.is_set():
+            _stopped(results, i, status)
+            continue
         if i > 0 and not _wait_altium_closed():
             results[i] = {"error": "Altium не закрылся после предыдущей платы — выгрузка пропущена"}
             status(i, "error", results[i]["error"])
@@ -465,6 +573,9 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
                 blog("ВНИМАНИЕ: " + w)
             status(i, "done", results[i])
         except Exception as e:
+            if altium_export.CANCEL.is_set():
+                _stopped(results, i, status)
+                continue
             blog(traceback.format_exc())
             results[i] = {"error": str(e)}
             status(i, "error", str(e))
@@ -503,6 +614,9 @@ def run_assembly_batch(jobs, out, opt, log, status=lambda i, state, info=None: N
     for i, (project, pcb) in enumerate(jobs):
         board = board_name(pcb)
         blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+        if altium_export.CANCEL.is_set():
+            _stopped(results, i, status)
+            continue
         if i > 0 and not _wait_altium_closed():
             results[i] = {"error": "Altium не закрылся после предыдущей платы — выгрузка пропущена"}
             status(i, "error", results[i]["error"])
@@ -542,6 +656,9 @@ def run_assembly_batch(jobs, out, opt, log, status=lambda i, state, info=None: N
                 blog("ВНИМАНИЕ: " + w)
             status(i, "done", results[i])
         except Exception as e:
+            if altium_export.CANCEL.is_set():
+                _stopped(results, i, status)
+                continue
             blog(traceback.format_exc())
             results[i] = {"error": str(e)}
             status(i, "error", str(e))
@@ -578,6 +695,7 @@ def build_formats(step, gdir, out_dir, board, opt, log, work):
     if "prt" in targets:
         import nx_export
         try:
+            altium_export.check_cancel()
             nx_export.step_to_prt(p214, targets["prt"], nx_dir=opt.get("nx_dir") or None, log=log)
             log("NX PRT: %s (%.1f МБ)" % (targets["prt"], os.path.getsize(targets["prt"]) / 1e6))
             paths.append(targets["prt"])
@@ -604,11 +722,17 @@ def main():
     ap.add_argument("--board-color", help="цвет платы r,g,b (0..1), например 0.05,0.2,0.55")
     ap.add_argument("--formats", default="214", help="через запятую: 214,242,prt")
     ap.add_argument("--silk", choices=["surface", "solid"], default="surface")
+    ap.add_argument("--layers", action="store_true",
+                    help="как до v2.1: медь и шелкография отдельными поверхностями, компоненты по телам Altium")
+    ap.add_argument("--origin", choices=["corner", "altium"], default="corner",
+                    help="начало координат: corner — угол платы снизу, altium — как в Altium")
     a = ap.parse_args()
     opt = dict(DEFAULTS)
     opt["copper"] = a.copper or "none"
     opt["formats"] = [f.strip().lower() for f in a.formats.split(",") if f.strip()]
     opt["silk_mode"] = a.silk
+    opt["one_body"] = not a.layers
+    opt["origin"] = a.origin
     if a.board_color:
         opt["board_color"] = [float(x) for x in a.board_color.split(",")]
     log = Logger()
