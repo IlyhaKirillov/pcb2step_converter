@@ -143,6 +143,12 @@ def area(shape):
     return g.Mass()
 
 
+def volume(shape):
+    g = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, g)
+    return g.Mass()
+
+
 def bbox(shape):
     b = Bnd_Box()
     BRepBndLib.Add_s(shape, b)
@@ -386,6 +392,270 @@ def read_step_mesh(path, deflection=0.05):
 
 def solids(shape):
     return count(shape, TopAbs_SOLID)
+
+
+# ---------------- «одно тело» (v2.1): детали с цветом каждой грани ----------------
+# Деталь — пара (тела, цвета): тела — список solid (у поверхностных моделей — shell),
+# цвета — (r, g, b) или None для каждой грани в порядке faces() по телам подряд.
+
+def _sub(shape, kind):
+    out, ex = [], TopExp_Explorer(shape, kind)
+    while ex.More():
+        out.append(ex.Current())
+        ex.Next()
+    return out
+
+
+def _imap():
+    from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher
+    return IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher()
+
+
+def read_step_parts(path):
+    """STEP с цветами (XCAF) -> (doc, [(тела, цвета граней, bbox)]) по деталям верхнего уровня.
+    Детали только из каркасных линий пропускаются. doc держать, пока нужны тела."""
+    from OCP.Quantity import Quantity_Color
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.XCAFDoc import XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_DocumentTool
+    try:
+        from OCP.TDF import TDF_LabelSequence
+    except ImportError:                # OCP 8.x
+        from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
+
+    doc = TDocStd_Document(TCollection_ExtendedString("doc"))
+    r = STEPCAFControl_Reader()
+    r.SetColorMode(True)
+    if r.ReadFile(path) != IFSelect_RetDone:
+        raise RuntimeError("STEP read failed: " + path)
+    r.Transfer(doc)
+    st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
+    labels = TDF_LabelSequence()
+    st.GetFreeShapes(labels)
+
+    def color_of(s):
+        c = Quantity_Color()
+        for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen):
+            if ct.GetColor(s, kind, c):
+                return (round(c.Red(), 4), round(c.Green(), 4), round(c.Blue(), 4))
+        return None
+
+    parts = []
+    for i in range(1, labels.Length() + 1):
+        shp = st.GetShape_s(labels.Value(i))
+        bodies = _sub(shp, TopAbs_SOLID) or _sub(shp, TopAbs_SHELL)
+        if not bodies:
+            continue                    # только каркасные линии
+        pc = color_of(shp)
+        cols = []
+        for b in bodies:
+            bc = color_of(b) or pc
+            cols += [color_of(f) or bc for f in faces(b)]
+        parts.append((bodies, cols, bbox(shp)))
+    return doc, parts
+
+
+def fuse_part(bodies, cols):
+    """Тела одной детали -> одно тело (fuse), цвета граней переносятся по истории операции.
+    Тела, которые не касаются друг друга, остаются отдельными. Ошибка — исключение."""
+    if len(bodies) < 2 or any(b.ShapeType() != TopAbs_SOLID for b in bodies):
+        return bodies, cols
+    fmap = _imap()
+    for b in bodies:
+        for f in faces(b):
+            fmap.Add(f)
+    op = BRepAlgoAPI_Fuse()
+    op.SetArguments(_lst(bodies[:1]))
+    op.SetTools(_lst(bodies[1:]))
+    op.SetRunParallel(True)
+    op.Build()
+    if not op.IsDone():
+        raise RuntimeError("fuse failed")
+    res = op.Shape()
+    out = _sub(res, TopAbs_SOLID)
+    if not out or not is_valid(res):
+        raise RuntimeError("fuse: invalid result")
+    new = {}                            # номер грани результата (в карте) -> цвет предка
+    nmap = _imap()
+    for i in range(1, fmap.Size() + 1):
+        f = fmap.FindKey(i)
+        imgs = list(op.Modified(f))
+        if not imgs and not op.IsDeleted(f):
+            imgs = [f]
+        for g in imgs:
+            if nmap.FindIndex(g) == 0:
+                nmap.Add(g)
+                new[nmap.FindIndex(g)] = cols[i - 1]
+    ncols = []
+    for b in out:
+        for f in faces(b):
+            ncols.append(new.get(nmap.FindIndex(f)))
+    return out, ncols
+
+
+def imprint(board, regions, base_rgb):
+    """Цветные участки на поверхности платы одним телом.
+    board — тело платы; regions — [(плоские грани на верхней/нижней грани платы, (r, g, b))] по
+    приоритету (где участки перекрываются, цвет берётся у первого). Контуры участков впечатываются
+    в грани платы (BRepAlgoAPI_Splitter), затем соседние куски одного цвета склеиваются обратно
+    (ShapeUpgrade_UnifySameDomain; рёбра на границах цветов сохраняются).
+    Возвращает (тело, цвета граней); голые грани — base_rgb."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.TopExp import TopExp
+    from OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as EFMap
+    # Некорректные контуры из Gerber (на VCU_2027 — 113 из 4242: кольца, рамки) портят тело при
+    # разбиении: оно перестаёт читаться как solid (OpenCASCADE, NX). Чиним их заранее.
+    from OCP.ShapeFix import ShapeFix_Shape
+
+    def healed(fs):
+        out = []
+        for f in fs:
+            if is_valid(f):
+                out.append(f)
+                continue
+            fx = ShapeFix_Shape(f)
+            fx.Perform()
+            out += faces(fx.Shape())
+        return out
+    regions = [(healed(fs), rgb) for fs, rgb in regions]
+    tools = [f for fs, _ in regions for f in fs]
+    if not tools:
+        return board, [base_rgb] * len(faces(board))
+    sp = BRepAlgoAPI_Splitter()
+    sp.SetArguments(_lst([board]))
+    sp.SetTools(_lst(tools))
+    sp.SetRunParallel(True)
+    sp.Build()
+    if not sp.IsDone():
+        raise RuntimeError("imprint failed")
+    # участок -> карта его граней после разбиения
+    rmaps = []
+    for fs, rgb in regions:
+        m = _imap()
+        for f in fs:
+            imgs = list(sp.Modified(f))
+            for g in imgs or [f]:
+                m.Add(g)
+        rmaps.append((m, tuple(rgb)))
+    solid = max(_sub(sp.Shape(), TopAbs_SOLID), key=lambda s: len(faces(s)))
+
+    def color(f):
+        for m, rgb in rmaps:
+            if m.FindIndex(f):
+                return rgb
+        return None
+
+    fl = faces(solid)
+    fcol = [color(f) for f in fl]
+    fidx = _imap()
+    for f in fl:
+        fidx.Add(f)
+    # рёбра между гранями разного цвета не трогать при склейке
+    efm = EFMap()
+    TopExp.MapShapesAndAncestors_s(solid, TopAbs_EDGE, TopAbs_FACE, efm)
+    keep = _imap()
+    for i in range(1, efm.Extent() + 1):
+        if len({fcol[fidx.FindIndex(f) - 1] for f in efm.FindFromIndex(i)}) > 1:
+            keep.Add(efm.FindKey(i))
+    from OCP.collections import Map_TopoDS_Shape_TopTools_ShapeMapHasher
+    keep_m = Map_TopoDS_Shape_TopTools_ShapeMapHasher()
+    for i in range(1, keep.Size() + 1):
+        keep_m.Add(keep.FindKey(i))
+    u = ShapeUpgrade_UnifySameDomain(solid, True, True, False)
+    u.KeepShapes(keep_m)
+    u.Build()
+    hist = u.History()
+    new = _imap()
+    ncol = {}
+    for f, c in zip(fl, fcol):
+        imgs = list(hist.Modified(f))
+        if not imgs and not hist.IsRemoved(f):
+            imgs = [f]
+        for g in imgs:
+            if new.FindIndex(g) == 0:
+                new.Add(g)
+                ncol[new.FindIndex(g)] = c
+    res = _sub(u.Shape(), TopAbs_SOLID)[0]
+    return res, [ncol.get(new.FindIndex(f)) or base_rgb for f in faces(res)]
+
+
+def board_prism(face, z0, t):
+    """Тело платы заново: плоская грань контура -> внешний контур минус объединение вырезов,
+    выдавленное от z0 на t. Касающиеся вырезы (паз из нескольких отверстий) сливаются в один:
+    у Altium они дают тело, которое OpenCASCADE считает некорректным, а NX не сшивает."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
+    from OCP.GeomAbs import GeomAbs_Arc
+    outer = BRepTools.OuterWire_s(face)
+    holes = [face_from_wire(w) for w in _wires(face) if not w.IsSame(outer)]
+    # вырезы, касающиеся друг друга в точке, при объединении так и остаются касающимися —
+    # их расширяем на 5 мкм, чтобы перекрылись и слились в один
+    boxes = [bbox(h) for h in holes]
+    touch = set()
+    for i in range(len(holes)):
+        for j in range(i + 1, len(holes)):
+            a, b = boxes[i], boxes[j]
+            if a[0] <= b[3] + 1e-3 and b[0] <= a[3] + 1e-3 and a[1] <= b[4] + 1e-3 and b[1] <= a[4] + 1e-3:
+                if BRepExtrema_DistShapeShape(holes[i], holes[j]).Value() < 1e-4:
+                    touch.update((i, j))
+    for i in touch:
+        mk = BRepOffsetAPI_MakeOffset(BRepTools.OuterWire_s(holes[i]), GeomAbs_Arc)
+        mk.Perform(0.005)
+        holes[i] = face_from_wire(as_wire(mk.Shape()))
+    prof = face_from_wire(outer)
+    if holes:
+        prof = unify(cut(prof, [fuse_many(holes)] if len(holes) > 1 else holes))
+    fs = faces(prof)
+    if len(fs) != 1:
+        raise RuntimeError("board profile: %d faces" % len(fs))
+    return extrude(translate(up(fs[0]), 0, 0, z0), t)
+
+
+def write_step_parts(path, parts, name, offset=(0.0, 0.0, 0.0)):
+    """Детали [(тела, цвета граней)] -> STEP AP214: одна деталь name, внутри тела.
+    offset — сдвиг всех тел (начало координат). Одинаковые цвета потом объединяет
+    step_merge.dedupe_styles."""
+    from OCP.Quantity import Quantity_Color, Quantity_TOC_RGB
+    from OCP.STEPCAFControl import STEPCAFControl_Writer
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.XCAFDoc import XCAFDoc_ColorSurf, XCAFDoc_DocumentTool
+
+    t = gp_Trsf()
+    t.SetTranslation(gp_Vec(*offset))
+    loc = TopLoc_Location(t)
+    moved = [([b.Moved(loc) for b in bodies], cols) for bodies, cols in parts]
+    doc = TDocStd_Document(TCollection_ExtendedString("doc"))
+    st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
+    lab = st.AddShape(compound([b for bodies, _ in moved for b in bodies]), False)
+    TDataStd_Name.Set_s(lab, TCollection_ExtendedString(name))
+
+    def paint(shape, rgb):
+        sub = st.AddSubShape(lab, shape)
+        if not sub.IsNull():
+            ct.SetColor(sub, Quantity_Color(*rgb, Quantity_TOC_RGB), XCAFDoc_ColorSurf)
+
+    for bodies, cols in moved:
+        # цвет на каждой грани: цвет на теле целиком FreeCAD читает не у всех тел (проверено на CMUX2027)
+        fl = [f for b in bodies for f in faces(b)]
+        for f, c in zip(fl, cols):
+            if c:
+                paint(f, c)
+    Interface_Static.SetCVal_s("write.step.schema", "AP214IS")
+    Interface_Static.SetCVal_s("write.step.unit", "MM")
+    Interface_Static.SetIVal_s("write.surfacecurve.mode", 0)
+    w = STEPCAFControl_Writer()
+    w.SetColorMode(True)
+    w.SetLayerMode(False)
+    w.Transfer(doc, STEPControl_AsIs)
+    if w.Write(path) != IFSelect_RetDone:
+        raise RuntimeError("STEP write failed: " + path)
 
 
 def edges_count(shape):

@@ -193,6 +193,52 @@ def card(parent, title=None, help_text=None, help_factory=None):
     return outer, content
 
 
+class ScrollArea(tk.Frame):
+    """Область с прокруткой: содержимое кладётся в self.body. Полосы прокрутки появляются, только
+    когда содержимое не помещается (окно или перегородка сжали область). Колесо мыши прокручивает,
+    пока курсор над областью."""
+
+    def __init__(self, parent, bg=None):
+        bg = bg or BRT["card"]
+        super().__init__(parent, bg=bg)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=self.vsb.set, xscrollcommand=self.hsb.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.body = ttk.Frame(self.canvas, style="Card.TFrame")
+        self.win = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda e: self._update())
+        self.canvas.bind("<Configure>", lambda e: self._update())
+        self.bind_all("<MouseWheel>", self._wheel, add="+")
+
+    def _update(self):
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        bw, bh = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        # по ширине содержимое тянется, пока помещается; высоту не задаём — иначе Tk не сообщит,
+        # что содержимое стало короче (смена раздела), и полоса прокрутки останется
+        self.canvas.itemconfigure(self.win, width=max(cw, bw))
+        self.canvas.configure(scrollregion=(0, 0, max(cw, bw), max(ch, bh)))
+        for bar, need, kw in ((self.vsb, bh > ch, {"row": 0, "column": 1, "sticky": "ns"}),
+                              (self.hsb, bw > cw, {"row": 1, "column": 0, "sticky": "ew"})):
+            if need and not bar.winfo_ismapped():
+                bar.grid(**kw)
+            elif not need and bar.winfo_ismapped():
+                bar.grid_remove()
+
+    def refresh(self):
+        self.after_idle(self._update)
+
+    def _wheel(self, e):
+        w = self.winfo_containing(e.x_root, e.y_root)
+        while w is not None and w is not self:
+            w = w.master
+        if w is self and self.vsb.winfo_ismapped():
+            self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
+
 class NavBar(tk.Frame):
     """Левая панель с разделами программы (тёмно-синяя, как шапка). Выбранный пункт — светлее и с
     оранжевой полосой слева. on_select(ключ) вызывается при щелчке по другому пункту."""
