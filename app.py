@@ -26,7 +26,7 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -184,6 +184,15 @@ HELP = {
                 "Если плату (.PcbDoc) меняли после выгрузки, сверху будет предупреждение — соберите HTML заново. "
                 "Прогресс пайки после новой выгрузки сохраняется.\n\n"
                 "Прогресс в окне не виден: он хранится в браузере.",
+    "prt_files": "Готовые файлы STEP, которые нужно перевести в NX PRT: из этой программы, из Altium "
+                 "или от поставщика компонента. Altium здесь не нужен.\n\n"
+                 "Файлы переводятся по очереди транслятором NX (step214ug), как формат «NX PRT» в разделе "
+                 "PCB → STEP. Сам STEP не меняется.",
+    "prt_out": "Пусто — PRT кладётся рядом со своим STEP, с тем же именем (CMUX2027_214.step -> "
+               "CMUX2027_214.prt). Если указана папка, все PRT попадут в неё.\n\n"
+               "Если такой PRT уже есть, программа переспросит перед перезаписью.",
+    "prt_nx": "Нужен установленный Siemens NX и доступ к серверу лицензий NX. Сервер доступен только "
+              "через BRT VPN: сторонние VPN отключите.",
 }
 
 
@@ -406,6 +415,7 @@ class App(tk.Tk):
         self.nav = ui_style.NavBar(main, self.set_mode)
         self.nav.pack(side="left", fill="y")
         self.nav.add("step", "PCB → STEP", "3D-модель для CAD")
+        self.nav.add_sub("prt", "STEP → PRT", "перевод в NX")
         self.nav.add("gerber", "Gerber", "файлы для производства")
         self.nav.add("assembly", "Assembly", "помощник пайки")
         body = ttk.Frame(main, padding=(16, 14, 16, 12))
@@ -435,8 +445,14 @@ class App(tk.Tk):
         self.paned.add(right, minsize=260, width=420, stretch="never")
 
         # ---- карточка «Платы»: список, выгружаются по очереди ----
-        c_boards, ib = ui_style.card(self.lpaned, "Платы", HELP["boards"], help_icon)
-        self.lpaned.add(c_boards, minsize=110, stretch="always")
+        # в разделе STEP → PRT на том же месте — список файлов STEP (set_mode меняет карточки)
+        slot = ttk.Frame(self.lpaned)
+        slot.columnconfigure(0, weight=1)
+        slot.rowconfigure(0, weight=1)
+        self.lpaned.add(slot, minsize=110, stretch="always")
+        c_boards, ib = ui_style.card(slot, "Платы", HELP["boards"], help_icon)
+        c_boards.grid(row=0, column=0, sticky="nsew")
+        self.c_boards = c_boards
         self.btn_clear = ttk.Button(ib.head, text="Очистить", command=self.clear_jobs)
         self.btn_clear.pack(side="right")
         self.btn_del = ttk.Button(ib.head, text="Убрать", command=self.remove_selected)
@@ -489,6 +505,53 @@ class App(tk.Tk):
         self.asm_view.pack(fill="both", expand=True)
         self.c_asm.grid_remove()
         self.asm_cache = {}                  # путь HTML -> (время изменения, сводка assembly.read_summary)
+
+        # ---- раздел STEP → PRT: список файлов STEP ----
+        self.prt_files = []                  # пути STEP в порядке списка
+        self.c_files, ifl = ui_style.card(slot, "Файлы STEP", HELP["prt_files"], help_icon)
+        self.c_files.grid(row=0, column=0, sticky="nsew")
+        self.btn_fclear = ttk.Button(ifl.head, text="Очистить", command=self.clear_prt_files)
+        self.btn_fclear.pack(side="right")
+        self.btn_fdel = ttk.Button(ifl.head, text="Убрать", command=self.remove_prt_files)
+        self.btn_fdel.pack(side="right", padx=6)
+        self.btn_fadd = ttk.Button(ifl.head, text="+ Добавить STEP…", style="Blue.TButton",
+                                   command=self.add_prt_dialog)
+        self.btn_fadd.pack(side="right")
+        ff = ttk.Frame(ifl, style="Card.TFrame")
+        ff.pack(fill="both", expand=True)
+        ff.columnconfigure(0, weight=1)
+        ff.rowconfigure(0, weight=1)
+        self.ftree = ttk.Treeview(ff, columns=("status", "size", "folder"), show="tree headings",
+                                  height=5, selectmode="extended")
+        self.ftree.heading("#0", text="Файл", anchor="w")
+        self.ftree.column("#0", width=230, minwidth=120, stretch=False, anchor="w")
+        for col, title, w in (("status", "Состояние", 110), ("size", "Размер", 80), ("folder", "Папка", 400)):
+            self.ftree.heading(col, text=title, anchor="w")
+            self.ftree.column(col, width=w, minwidth=60, stretch=(col == "folder"), anchor="w")
+        for tag, color in (("bad", BRT["red"]), ("ok", BRT["green"]), ("warn", "#b35c00")):
+            self.ftree.tag_configure(tag, foreground=color)
+        self.ftree.tag_configure("odd", background="#F5F9FD")
+        self.ftree.grid(row=0, column=0, sticky="nsew")
+        fsb = ttk.Scrollbar(ff, orient="vertical", command=self.ftree.yview)
+        fsb.grid(row=0, column=1, sticky="ns")
+        fxsb = ttk.Scrollbar(ff, orient="horizontal", command=self.ftree.xview)
+        fxsb.grid(row=1, column=0, sticky="ew")
+        self.ftree.configure(yscrollcommand=fsb.set, xscrollcommand=fxsb.set)
+        self.c_files.grid_remove()
+
+        # справа в разделе STEP → PRT — что делает перевод
+        self.c_prt, ip = ui_style.card(right, "STEP → PRT")
+        self.c_prt.grid(row=0, column=0, sticky="nsew")
+        prt_info = ttk.Label(ip, style="Card.TLabel", justify="left", wraplength=360, text=(
+            "Перевод готовых STEP в формат NX (.prt) без Altium.\n\n"
+            "1. Добавьте файлы STEP: «+ Добавить STEP…».\n"
+            "2. Подключитесь к BRT VPN — нужен сервер лицензий NX.\n"
+            "3. Нажмите «Конвертировать в PRT».\n\n"
+            "Файлы переводятся по очереди, на большую плату уходит несколько минут. "
+            "Сам STEP не меняется. Кнопка ✕ останавливает перевод."))
+        prt_info.pack(anchor="nw", fill="x")
+        prt_info.bind("<Configure>", lambda e: prt_info.configure(wraplength=max(e.width - 4, 150)))
+        self.c_prt.grid_remove()
 
         # ---- карточка «Настройки» ----
         c_set, set_area = ui_style.card(self.lpaned, "Настройки")
@@ -683,6 +746,29 @@ class App(tk.Tk):
         # библиотека 3D-моделей и цвет платы нужны и для сборки
         self.asm_rows += [w for w in self.step_rows if 4 <= int(w.grid_info()["row"]) <= 6]
 
+        # ---- настройки раздела STEP → PRT (строки 20–23); строки 0–3 (Altium, папка) в нём скрыты ----
+        self.common_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) <= 3]
+        label_with_help(frm, 20, "Siemens NX:", HELP["prt_nx"], pad)
+        nrow = ttk.Frame(frm, style="Card.TFrame")
+        nrow.grid(row=20, column=1, columnspan=2, sticky="w", **pad)
+        tk.Label(nrow, bg=BRT["card"], anchor="w", font=(ui_style.FONT, 9),
+                 fg=BRT["text"] if self.nx_dir else BRT["red"],
+                 text=self.nx_dir or "не найден — перевод в PRT возможен только на компьютере с NX"
+                 ).pack(side="left")
+        self.lbl_lic = tk.Label(frm, bg=BRT["card"], anchor="w", justify="left", font=(ui_style.FONT, 9))
+        self.lbl_lic.grid(row=21, column=1, columnspan=2, sticky="w", padx=6)
+        label_with_help(frm, 22, "Папка для PRT:", HELP["prt_out"], pad)
+        self.v_prt_out = tk.StringVar(value=last.get("prt_out", ""))
+        ttk.Entry(frm, textvariable=self.v_prt_out).grid(row=22, column=1, sticky="ew", **pad)
+        ttk.Button(frm, text="Обзор…", command=self.pick_prt_out).grid(row=22, column=2, **pad)
+        ttk.Label(frm, text="Пусто — рядом со своим STEP, с тем же именем",
+                  style="Muted.TLabel").grid(row=23, column=1, columnspan=2, sticky="w", padx=6)
+        prow = ttk.Frame(frm, style="Card.TFrame")
+        prow.grid(row=24, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
+        ttk.Checkbutton(prow, text="Открыть папку после перевода", variable=self.v_open,
+                        style="Card.TCheckbutton").pack(side="left")
+        self.prt_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) >= 20]
+
         # ---- кнопка, прогресс и журнал ----
         act.columnconfigure(1, weight=1)
         act.rowconfigure(1, weight=1)
@@ -714,11 +800,12 @@ class App(tk.Tk):
                 pass
         if self.jobs:
             self.tree.selection_set(self.tree.get_children()[0])
+        self.add_prt_files([f for f in last.get("prt_files", []) if os.path.isfile(f)])
 
         x2 = self.altium_path()
         self.log("Altium: " + x2 + ("" if os.path.isfile(x2) else
                                     " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
-        self.set_mode(last.get("mode") if last.get("mode") in ("step", "gerber", "assembly") else "step")
+        self.set_mode(last.get("mode") if last.get("mode") in ("step", "prt", "gerber", "assembly") else "step")
         self.after(200, self.poll)
         # размер окна и перегородки — как при прошлом закрытии
         self.restore_layout(last.get("layout") or {})
@@ -762,6 +849,7 @@ class App(tk.Tk):
                 self.state("normal")         # чтобы запомнить обычный размер окна, а не развёрнутый
                 self.update_idletasks()
             d["layout"] = {"geometry": self.geometry(), "zoomed": zoomed, "sash": sash}
+            d.update({"prt_files": self.prt_files, "prt_out": self.v_prt_out.get().strip(), "mode": self.mode})
             save_last(d)
         except Exception:
             pass                             # размеры не запомнились — не мешать закрытию
@@ -872,8 +960,11 @@ class App(tk.Tk):
             return
         self.mode = mode
         self.nav.select(mode)
-        show = {"step": self.step_rows, "gerber": self.gerber_rows, "assembly": self.asm_rows}[mode]
-        for w in self.step_rows + self.gerber_rows + self.asm_rows:
+        show = {"step": self.step_rows, "gerber": self.gerber_rows, "assembly": self.asm_rows,
+                "prt": self.prt_rows}[mode]
+        # раздел STEP → PRT: без Altium и папки выгрузки, вместо списка плат — файлы STEP
+        show = show + ([] if mode == "prt" else self.common_rows)
+        for w in self.step_rows + self.gerber_rows + self.asm_rows + self.prt_rows + self.common_rows:
             if w not in show:
                 w.grid_remove()
         for w in show:
@@ -882,12 +973,18 @@ class App(tk.Tk):
         self.tree.configure(displaycolumns=("status", "asm", "color", "project") if mode == "assembly"
                             else ("status", "thick", "color", "project"))
         # справа: стек слоёв или, в разделе Assembly, готовый HTML
-        if mode == "assembly":
-            self.c_stack.grid_remove()
-            self.c_asm.grid()
+        right_card = {"assembly": self.c_asm, "prt": self.c_prt}.get(mode, self.c_stack)
+        for c in (self.c_stack, self.c_asm, self.c_prt):
+            if c is not right_card:
+                c.grid_remove()
+        right_card.grid()
+        if mode == "prt":
+            self.c_boards.grid_remove()
+            self.c_files.grid()
+            self.check_license()
         else:
-            self.c_asm.grid_remove()
-            self.c_stack.grid()
+            self.c_files.grid_remove()
+            self.c_boards.grid()
         self.fit_project_column()
         self.update_prt_hint()
         self.set_scroll.refresh()            # строки настроек сменились — нужна ли прокрутка
@@ -897,7 +994,9 @@ class App(tk.Tk):
             if not tags:
                 self.set_row(i)
         self.on_select()
-        if mode == "step":
+        if mode == "prt":
+            self.btn.configure(text="Конвертировать в PRT")
+        elif mode == "step":
             self.btn.configure(text="Выгрузить в STEP")
             self.lbl_out.configure(text="Пусто — каждая плата сохранится в папку своего проекта")
         elif mode == "assembly":
@@ -1273,6 +1372,105 @@ class App(tk.Tk):
         if p:
             self.v_out.set(os.path.normpath(p))
 
+    # ---------- раздел STEP → PRT ----------
+    def add_prt_dialog(self):
+        start = os.path.dirname(self.prt_files[-1]) if self.prt_files else None
+        files = filedialog.askopenfilenames(title="Файлы STEP для перевода в PRT", initialdir=start,
+                                            filetypes=[("STEP", "*.step *.stp"), ("Все файлы", "*.*")])
+        self.add_prt_files([os.path.normpath(f) for f in files])
+
+    def add_prt_files(self, files):
+        have = {os.path.normcase(f) for f in self.prt_files}
+        for f in files:
+            if os.path.normcase(f) in have:
+                continue                                 # такой файл уже в списке
+            have.add(os.path.normcase(f))
+            self.prt_files.append(f)
+            try:
+                size = "%.1f МБ" % (os.path.getsize(f) / 1e6)
+            except OSError:
+                size = "?"
+            i = len(self.prt_files) - 1
+            self.ftree.insert("", "end", text=os.path.basename(f), values=("ждёт", size, os.path.dirname(f)),
+                              tags=(self.zebra(i),))
+
+    def remove_prt_files(self):
+        items = self.ftree.get_children()
+        drop = {items.index(iid) for iid in self.ftree.selection()}
+        self.prt_files = [f for i, f in enumerate(self.prt_files) if i not in drop]
+        self.ftree.delete(*self.ftree.selection())
+        for i, iid in enumerate(self.ftree.get_children()):
+            tags = [t for t in self.ftree.item(iid, "tags") if t not in ("odd", "even")]
+            self.ftree.item(iid, tags=tuple(tags) + (self.zebra(i),))
+
+    def clear_prt_files(self):
+        self.ftree.delete(*self.ftree.get_children())
+        self.prt_files = []
+
+    def set_prt_row(self, i, status, tag=None):
+        iid = self.ftree.get_children()[i]
+        vals = list(self.ftree.item(iid, "values"))
+        vals[0] = status
+        self.ftree.item(iid, values=vals, tags=((tag,) if tag else ()) + (self.zebra(i),))
+        self.ftree.see(iid)
+
+    def pick_prt_out(self):
+        p = filedialog.askdirectory(title="Папка для PRT", initialdir=self.v_prt_out.get() or None)
+        if p:
+            self.v_prt_out.set(os.path.normpath(p))
+
+    def check_license(self):
+        """Сервер лицензий NX — в фоне (до 3 с), ответ приходит в poll как ("lic", доступен)."""
+        if not self.nx_dir:
+            self.lbl_lic.configure(text="")
+            return
+        self.lbl_lic.configure(text="Сервер лицензий NX: проверяю…", fg=BRT["muted"])
+        threading.Thread(target=lambda: self.q.put(("lic", nx_export.license_reachable())), daemon=True).start()
+
+    def show_license(self, ok):
+        if ok:
+            self.lbl_lic.configure(text="Сервер лицензий NX доступен", fg=BRT["green"])
+        else:
+            self.lbl_lic.configure(fg="#b35c00", text="Сервер лицензий NX недоступен — подключитесь через "
+                                                     "BRT VPN (сторонние VPN отключите)")
+
+    def start_prt(self):
+        if not self.prt_files:
+            messagebox.showerror(APP_TITLE, "Добавьте хотя бы один файл STEP: «+ Добавить STEP…»")
+            return
+        missing = [f for f in self.prt_files if not os.path.isfile(f)]
+        if missing:
+            messagebox.showerror(APP_TITLE, "Файлы не найдены:\n" + "\n".join(missing))
+            return
+        if not self.nx_dir:
+            messagebox.showerror(APP_TITLE, "Siemens NX не найден: перевод в PRT возможен только на "
+                                 "компьютере с NX.")
+            return
+        if not nx_export.license_reachable():
+            self.show_license(False)
+            messagebox.showerror(APP_TITLE, "Сервер лицензий NX недоступен.\n\nОтключите сторонние VPN, "
+                                 "подключитесь через BRT VPN и нажмите ещё раз.")
+            return
+        self.show_license(True)
+        out = self.v_prt_out.get().strip()
+        if out and not os.path.isdir(out):
+            messagebox.showerror(APP_TITLE, "Папка для PRT не найдена:\n" + out)
+            return
+        files = list(self.prt_files)
+        exist = [p for p in (core.prt_path_for(f, out) for f in files) if os.path.exists(p)]
+        if exist and not messagebox.askyesno(APP_TITLE, "Эти файлы PRT уже есть и будут перезаписаны:\n\n"
+                                             + "\n".join(exist[:10]) + ("\n…" if len(exist) > 10 else "")
+                                             + "\n\nПродолжить?"):
+            return
+        d = load_last()
+        d.update({"prt_files": files, "prt_out": out, "mode": self.mode, "open_folder": self.v_open.get()})
+        save_last(d)
+        opt = dict(self.opt)
+        opt["nx_dir"] = self.nx_dir
+        # (файл, файл): итоговое окно и launch ждут пары (проект, плата)
+        self.launch([(f, f) for f in files], 1, lambda jobs, o, op, log, status:
+                    core.run_prt_batch([j[0] for j in jobs], o, op, log, status), out, opt)
+
     # ---------- журнал ----------
     def log(self, msg):
         self.txt.configure(state="normal")
@@ -1292,12 +1490,17 @@ class App(tk.Tk):
                     self.finish(val, None)
                 elif kind == "error":
                     self.finish(None, val)
+                elif kind == "lic":
+                    self.show_license(val)
         except queue.Empty:
             pass
         self.after(200, self.poll)
 
     # ---------- запуск ----------
     def start(self):
+        if self.mode == "prt":
+            self.start_prt()
+            return
         if not self.jobs:
             messagebox.showerror(APP_TITLE, "Добавьте хотя бы одну плату: «Добавить проекты…»")
             return
@@ -1465,13 +1668,17 @@ class App(tk.Tk):
         self.run_jobs = jobs
         self.run_mode = self.mode
         for i in range(len(jobs)):
-            self.set_row(i, status="ждёт")
+            if self.mode == "prt":
+                self.set_prt_row(i, "ждёт")
+            else:
+                self.set_row(i, status="ждёт")
         altium_export.CANCEL.clear()
         self.set_busy(True)
         self.bar.configure(mode="determinate", maximum=steps_per_job * len(jobs), value=0)
         self.log("-" * 60)
-        self.log("Плат в очереди: %d (%s)" % (len(jobs), {"gerber": "Gerber", "assembly": "Assembly"}
-                                               .get(self.mode, "STEP")))
+        self.log(("Файлов в очереди: %d (STEP → PRT)" if self.mode == "prt" else "Плат в очереди: %d (%s)")
+                 % ((len(jobs),) if self.mode == "prt" else
+                    (len(jobs), {"gerber": "Gerber", "assembly": "Assembly"}.get(self.mode, "STEP"))))
 
         def work():
             try:
@@ -1488,7 +1695,8 @@ class App(tk.Tk):
     def set_busy(self, busy):
         st = ["disabled"] if busy else ["!disabled"]
         # цвет во время выгрузки не меняем: очередь уже ушла с прежними цветами
-        for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear, self.cb_color, self.btn_color):
+        for b in (self.btn, self.btn_add, self.btn_del, self.btn_clear, self.cb_color, self.btn_color,
+                  self.btn_fadd, self.btn_fdel, self.btn_fclear):
             b.state(st)
         self.btn_stop.state(["!disabled"] if busy else ["disabled"])
         self.nav.configure(cursor="watch" if busy else "")
@@ -1498,10 +1706,11 @@ class App(tk.Tk):
         начатая сборка STEP текущей платы дорабатывает, остальные платы не выгружаются."""
         if not self.busy() or altium_export.CANCEL.is_set():
             return
-        if not messagebox.askyesno(APP_TITLE, "Остановить выгрузку?\n\n"
-                                   "Altium и NX будут закрыты сразу. Если сейчас собирается STEP, сборка "
-                                   "этой платы закончится (до нескольких минут), остальные платы "
-                                   "выгружены не будут.", icon="warning", default="no"):
+        text = ("Остановить перевод в PRT?\n\nNX будет закрыт сразу, текущий файл и остальные файлы "
+                "переведены не будут. Уже готовые PRT останутся." if self.run_mode == "prt" else
+                "Остановить выгрузку?\n\nAltium и NX будут закрыты сразу. Если сейчас собирается STEP, "
+                "сборка этой платы закончится (до нескольких минут), остальные платы выгружены не будут.")
+        if not messagebox.askyesno(APP_TITLE, text, icon="warning", default="no"):
             return
         altium_export.CANCEL.set()
         self.btn_stop.state(["disabled"])
@@ -1519,6 +1728,13 @@ class App(tk.Tk):
         return not (t_min - 1e-6 <= th <= t_max + 1e-6)
 
     def on_status(self, i, state, info):
+        if self.run_mode == "prt":
+            text, tag = {"nx": ("NX…", None), "done": ("готово", "ok"), "error": ("ошибка", "bad"),
+                         "cancelled": ("остановлено", "warn")}[state]
+            self.set_prt_row(i, text, tag)
+            if state != "nx":
+                self.bar.step(1)
+            return
         if state == "altium":
             self.set_row(i, status="Altium…")
         elif state == "build":
@@ -1592,6 +1808,8 @@ class App(tk.Tk):
         F = ui_style.FONT
         any_bad = False
         for (prj, pcb), r in zip(self.run_jobs, results):
+            if self.run_mode == "prt":
+                pcb = os.path.basename(prj)             # в разделе STEP → PRT — имя файла STEP
             r = r or {"error": "не выполнено"}
             tk.Frame(body, height=1, bg=BRT["line"]).pack(fill="x", pady=8)
             ttk.Label(body, text=core.board_name(pcb), style="Card.TLabel",
@@ -1630,6 +1848,8 @@ class App(tk.Tk):
                              font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
                 continue
             ttk.Label(body, text="\n".join(r["paths"]), wraplength=540, style="Muted.TLabel").pack(anchor="w")
+            if "thickness_mm" not in r:                  # STEP → PRT: толщины нет
+                continue
             th = r["thickness_mm"]
             bad = self.thickness_bad(th)
             any_bad |= bad

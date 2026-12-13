@@ -517,6 +517,43 @@ def run_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
     return results
 
 
+def prt_path_for(step, out=None):
+    """PRT для файла STEP: в папке out или рядом со STEP, с тем же именем."""
+    name = os.path.splitext(os.path.basename(step))[0] + ".prt"
+    return os.path.join(out or os.path.dirname(step), name)
+
+
+def run_prt_batch(steps, out, opt, log, status=lambda i, state, info=None: None):
+    """Раздел STEP → PRT: готовые файлы STEP по очереди переводятся транслятором NX, без Altium.
+
+    status(i, state, info): "nx", "done" (info = {"paths": [prt]}), "error", "cancelled".
+    Возвращает список: {"paths": [prt]} или {"error": текст}.
+    """
+    import nx_export
+    results = [None] * len(steps)
+    for i, step in enumerate(steps):
+        blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(os.path.basename(step))
+        if altium_export.CANCEL.is_set():
+            _stopped(results, i, status)
+            continue
+        status(i, "nx")
+        prt = prt_path_for(step, out)
+        try:
+            nx_export.step_to_prt(step, prt, nx_dir=opt.get("nx_dir") or None, log=blog)
+            blog("NX PRT: %s (%.1f МБ)" % (prt, os.path.getsize(prt) / 1e6))
+            results[i] = {"paths": [prt]}
+            status(i, "done", results[i])
+        except Exception as e:
+            if altium_export.CANCEL.is_set():
+                blog("Остановлено: " + str(e).splitlines()[0])
+                _stopped(results, i, status)
+                continue
+            blog(traceback.format_exc())
+            results[i] = {"error": str(e)}
+            status(i, "error", str(e))
+    return results
+
+
 def production_dir(project, board, out):
     """Папка Gerber платы: <out>\\<плата>_Gerber или, если папка не задана,
     <папка проекта>\\Production\\<плата>_Gerber. Суффикс — чтобы папка не путалась с папкой проекта
