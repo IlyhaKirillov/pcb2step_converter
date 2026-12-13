@@ -272,6 +272,25 @@ class NavBar(tk.Frame):
             w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
             w.bind("<Leave>", lambda e, k=key: self._paint(k))
 
+    def add_sub(self, key, title, subtitle):
+        """Подпункт под предыдущим разделом: с отступом и мельче — видно, что он внутри раздела."""
+        row = tk.Frame(self, bg=self.BG, cursor="hand2")
+        row.pack(fill="x", pady=(0, 1))
+        bar = tk.Frame(row, width=4, bg=self.BG)
+        bar.pack(side="left", fill="y")
+        txt = tk.Frame(row, bg=self.BG)
+        txt.pack(side="left", fill="x", padx=(30, 8), pady=6)
+        t = tk.Label(txt, text="↳ " + title, bg=self.BG, fg="white", font=(FONT, 10, "bold"), anchor="w")
+        t.pack(fill="x")
+        s = tk.Label(txt, text=subtitle, bg=self.BG, fg="#B9D3EA", font=(FONT, 8), anchor="w")
+        s.pack(fill="x", padx=(16, 0))
+        parts = (row, txt, t, s)
+        self.items[key] = (parts, bar)
+        for w in parts:
+            w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))
+            w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
+            w.bind("<Leave>", lambda e, k=key: self._paint(k))
+
     def _paint(self, key, hover=False):
         parts, bar = self.items[key]
         active = key == self.current
