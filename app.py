@@ -22,11 +22,12 @@ from tkinter import font as tkfont
 import altium_export
 import nx_export
 import pcb_step_plus as core
+import report_ui
 import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -241,7 +242,8 @@ REZONIT_KITS = (
 class Tooltip:
     """Всплывающая подсказка при наведении мыши на виджет.
     text — строка или список частей: строка — абзац, (картинка, текст) — картинка из assets слева
-    (ui_style.image; нет файла — только текст), текст справа, первая строка текста жирная."""
+    (ui_style.image; нет файла — только текст), текст справа, первая строка текста жирная;
+    функция(рамка) — рисует свою часть сама (цветная легенда категорий в разделе «Отчёты»)."""
 
     def __init__(self, widget, text, delay_ms=300):
         self.widget, self.text, self.delay = widget, text, delay_ms
@@ -266,7 +268,18 @@ class Tooltip:
         if isinstance(self.text, str):
             tk.Label(self.tip, text=self.text, justify="left", wraplength=420, bg="#FFFFFF", fg=BRT["text"],
                      relief="solid", borderwidth=1, padx=10, pady=8, font=(ui_style.FONT, 9)).pack()
-            return
+        else:
+            self._parts()
+        # большая подсказка не должна уходить за край экрана: иначе — над значком / левее
+        self.tip.update_idletasks()
+        w, h = self.tip.winfo_reqwidth(), self.tip.winfo_reqheight()
+        sw, sh = self.tip.winfo_screenwidth(), self.tip.winfo_screenheight()
+        if y + h > sh - 40:
+            y = max(0, self.widget.winfo_rooty() - h - 4)
+        x = max(0, min(x, sw - w - 4))
+        self.tip.wm_geometry("+%d+%d" % (x, y))
+
+    def _parts(self):
         box = tk.Frame(self.tip, bg="#FFFFFF", highlightthickness=1, highlightbackground=BRT["text"],
                        padx=10, pady=8)
         box.pack()
@@ -276,6 +289,10 @@ class Tooltip:
                 row = None
                 tk.Label(box, text=part, justify="left", anchor="w", wraplength=760, bg="#FFFFFF",
                          fg=BRT["text"], font=(ui_style.FONT, 9)).pack(fill="x", pady=4)
+                continue
+            if callable(part):
+                row = None
+                part(box)
                 continue
             if row is None:
                 row = tk.Frame(box, bg="#FFFFFF")
@@ -292,14 +309,6 @@ class Tooltip:
                      font=(ui_style.FONT, 9, "bold")).pack(fill="x", pady=(4, 0))
             tk.Label(col, text=body, justify="left", anchor="w", wraplength=width, bg="#FFFFFF",
                      fg=BRT["text"], font=(ui_style.FONT, 9)).pack(fill="x")
-        # большая подсказка не должна уходить за край экрана: иначе — над значком / левее
-        self.tip.update_idletasks()
-        w, h = self.tip.winfo_reqwidth(), self.tip.winfo_reqheight()
-        sw, sh = self.tip.winfo_screenwidth(), self.tip.winfo_screenheight()
-        if y + h > sh - 40:
-            y = max(0, self.widget.winfo_rooty() - h - 4)
-        x = max(0, min(x, sw - w - 4))
-        self.tip.wm_geometry("+%d+%d" % (x, y))
 
     def _hide(self, _e=None):
         if self.job:
@@ -405,7 +414,7 @@ class App(tk.Tk):
         self.asm_html = dict(last.get("asm_html", {}))   # job_key -> путь к последнему HTML сборки
 
         ui_style.Header(self, resource("logo_header.png"), APP_TITLE,
-                        "Bauman Racing Team  ·  проект Altium → STEP-модель, Gerber и помощник пайки  ·  v"
+                        "Bauman Racing Team  ·  проект Altium → STEP-модель, Gerber, помощник пайки и отчёты  ·  v"
                         + APP_VERSION).pack(fill="x")
         tk.Frame(self, height=4, bg=BRT["orange"]).pack(fill="x")      # оранжевая полоса под шапкой
 
@@ -418,6 +427,7 @@ class App(tk.Tk):
         self.nav.add_sub("prt", "STEP → PRT", "перевод в NX")
         self.nav.add("gerber", "Gerber", "файлы для производства")
         self.nav.add("assembly", "Assembly", "помощник пайки")
+        self.nav.add("report", "Отчёты", "ревью и отчёты в Word")
         body = ttk.Frame(main, padding=(16, 14, 16, 12))
         body.pack(side="left", fill="both", expand=True)
         pad = {"padx": 6, "pady": 4}
@@ -786,6 +796,9 @@ class App(tk.Tk):
                            highlightbackground=BRT["line"], highlightcolor=BRT["blue"], padx=8, pady=6)
         self.txt.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
 
+        # ---- раздел «Отчёты»: свой редактор вместо списка плат и настроек (set_mode меняет области) ----
+        self.report = report_ui.ReportEditor(self.vpaned, self, last, help_icon)
+
         # платы из прошлого запуска — после того как созданы все виджеты (нужна панель стека)
         saved_colors = last.get("job_colors", {})
         for prj, pcb in last.get("jobs", []):
@@ -805,7 +818,8 @@ class App(tk.Tk):
         x2 = self.altium_path()
         self.log("Altium: " + x2 + ("" if os.path.isfile(x2) else
                                     " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
-        self.set_mode(last.get("mode") if last.get("mode") in ("step", "prt", "gerber", "assembly") else "step")
+        self.set_mode(last.get("mode") if last.get("mode") in ("step", "prt", "gerber", "assembly", "report")
+                      else "step")
         self.after(200, self.poll)
         # размер окна и перегородки — как при прошлом закрытии
         self.restore_layout(last.get("layout") or {})
@@ -840,6 +854,8 @@ class App(tk.Tk):
         if self.busy() and not messagebox.askyesno(
                 APP_TITLE, "Идёт выгрузка. Закрыть программу? Выгрузка прервётся.", icon="warning", default="no"):
             return
+        if not self.busy() and not self.report.confirm_discard():
+            return                           # «Отмена» в вопросе о несохранённом отчёте
         try:
             d = load_last()
             sash = {"v": self.vpaned.sash_coord(0)[1], "h": self.paned.sash_coord(0)[0],
@@ -850,6 +866,7 @@ class App(tk.Tk):
                 self.update_idletasks()
             d["layout"] = {"geometry": self.geometry(), "zoomed": zoomed, "sash": sash}
             d.update({"prt_files": self.prt_files, "prt_out": self.v_prt_out.get().strip(), "mode": self.mode})
+            d.update(self.report.settings())
             save_last(d)
         except Exception:
             pass                             # размеры не запомнились — не мешать закрытию
@@ -960,6 +977,16 @@ class App(tk.Tk):
             return
         self.mode = mode
         self.nav.select(mode)
+        # «Отчёты»: вместо плат, настроек и стека — редактор отчёта; кнопка и журнал внизу общие
+        shown = self.vpaned.panes()
+        want, other = (self.report, self.paned) if mode == "report" else (self.paned, self.report)
+        if str(want) not in [str(x) for x in shown]:
+            if str(other) in [str(x) for x in shown]:
+                self.vpaned.forget(other)
+            self.vpaned.add(want, before=self.vpaned.panes()[0], minsize=260, stretch="always")
+        if mode == "report":
+            self.btn.configure(text="Создать отчёт")
+            return
         show = {"step": self.step_rows, "gerber": self.gerber_rows, "assembly": self.asm_rows,
                 "prt": self.prt_rows}[mode]
         # раздел STEP → PRT: без Altium и папки выгрузки, вместо списка плат — файлы STEP
@@ -1492,12 +1519,17 @@ class App(tk.Tk):
                     self.finish(None, val)
                 elif kind == "lic":
                     self.show_license(val)
+                elif kind == "report":
+                    self.report.on_done(val)
         except queue.Empty:
             pass
         self.after(200, self.poll)
 
     # ---------- запуск ----------
     def start(self):
+        if self.mode == "report":
+            self.report.build()
+            return
         if self.mode == "prt":
             self.start_prt()
             return

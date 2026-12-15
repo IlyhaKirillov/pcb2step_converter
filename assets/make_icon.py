@@ -4,7 +4,7 @@
   python assets\\make_icon.py
 
 Что получается (всё в папке assets):
-  icon.ico, icon.png         — иконка: оранжевый логотип BRT + изометрический куб «3D-модель»;
+  icon.ico, icon.png         — иконка: синяя плитка, оранжевый логотип BRT, плата и раскрытая книга;
   logo_header.png            — белый логотип для шапки окна;
   header_stripes.png         — наклонные полосы для шапки;
   help.png                   — значок «?» у пунктов окна;
@@ -32,39 +32,56 @@ GREEN = (0x2D, 0xA4, 0x4E)
 GREEN_DARK = (0x23, 0x86, 0x3F)
 HEADER_H = 92                  # высота шапки окна, px (как ui_style.Header)
 
-# цвета куба: грани разной яркости, чтобы читался объём
-TOP = (232, 236, 242, 255)
-LEFT = (120, 134, 156, 255)
-RIGHT = (64, 76, 96, 255)
-EDGE = (255, 255, 255, 255)
+# цвета иконки: плата (маска, медь с золочением), раскрытая книга
+PCB = (0x1E, 0x8C, 0x45)
+PCB_DARK = (0x14, 0x66, 0x31)
+GOLD = (0xF2, 0xC1, 0x4E)
+WHITE = (255, 255, 255, 255)
 
 
-def cube(draw, cx, cy, a, edge_w):
-    """Изометрический куб: (cx, cy) — центр, a — длина ребра в пикселях."""
-    h = a * 0.5                                  # проекция ребра по вертикали (изометрия 2:1)
-    w = a * 0.866                                # проекция ребра по горизонтали (cos 30°)
-    top = (cx, cy - a)
-    tl, tr = (cx - w, cy - a + h), (cx + w, cy - a + h)
-    mid = (cx, cy)
-    bl, br = (cx - w, cy + h), (cx + w, cy + h)
-    bot = (cx, cy + a)
-    # белая подложка-обводка: куб отделяется от оранжевого логотипа
-    draw.polygon([top, tr, br, bot, bl, tl], fill=EDGE)
-    k = edge_w
+def board(d, x0, y0, x1, y1, edge):
+    """Плата спереди: зелёная, микросхема с выводами, дорожки к четырём площадкам. edge — белая обводка."""
+    w, h = x1 - x0, y1 - y0
+    r = w * 0.08
+    d.rounded_rectangle((x0 - edge, y0 - edge, x1 + edge, y1 + edge), radius=r + edge, fill=WHITE)
+    d.rounded_rectangle((x0, y0, x1, y1), radius=r, fill=PCB)
+    lw = max(2, int(w * 0.035))
+    cx0, cy0, cx1, cy1 = x0 + w * 0.33, y0 + h * 0.30, x0 + w * 0.67, y0 + h * 0.70
+    for i in range(4):                                   # выводы микросхемы
+        yy = cy0 + (cy1 - cy0) * (0.2 + 0.2 * i)
+        d.line((cx0 - w * 0.08, yy, cx1 + w * 0.08, yy), fill=GOLD, width=lw)
+    d.rounded_rectangle((cx0, cy0, cx1, cy1), radius=w * 0.02, fill=(35, 35, 40))
+    for px, py in ((x0 + w * 0.14, y0 + h * 0.18), (x0 + w * 0.86, y0 + h * 0.18),
+                   (x0 + w * 0.14, y0 + h * 0.82), (x0 + w * 0.86, y0 + h * 0.82)):
+        ex = cx0 - w * 0.08 if px < x0 + w / 2 else cx1 + w * 0.08
+        d.line((px, py, ex, py), fill=GOLD, width=lw)
+        d.line((ex, py, ex, cy0 + (cy1 - cy0) * (0.2 if py < y0 + h / 2 else 0.8)), fill=GOLD, width=lw)
+        rr = w * 0.065
+        d.ellipse((px - rr, py - rr, px + rr, py + rr), fill=GOLD)
+        d.ellipse((px - rr * 0.45, py - rr * 0.45, px + rr * 0.45, py + rr * 0.45), fill=PCB_DARK)
 
-    def shrink(pts):
-        # сдвинуть вершины грани к её центру — между гранями остаются белые линии
-        mx = sum(p[0] for p in pts) / len(pts)
-        my = sum(p[1] for p in pts) / len(pts)
-        out = []
-        for x, y in pts:
-            dx, dy = x - mx, y - my
-            d = (dx * dx + dy * dy) ** 0.5
-            out.append((x - dx / d * k, y - dy / d * k))
-        return out
-    draw.polygon(shrink([top, tr, mid, tl]), fill=TOP)
-    draw.polygon(shrink([tl, mid, bot, bl]), fill=LEFT)
-    draw.polygon(shrink([mid, tr, br, bot]), fill=RIGHT)
+
+def open_book(d, cx, cy, w, edge):
+    """Раскрытая книга (отчёт): cx, cy — верх корешка, w — ширина разворота. Страницы прогибаются
+    к корешку, под ними синяя обложка, на страницах строки текста. edge — белая обводка."""
+    h, sag, cov = w * 0.42, w * 0.10, w * 0.045
+    left = [(cx - w / 2, cy - sag), (cx, cy), (cx, cy + h), (cx - w / 2, cy + h - sag)]
+    right = [(cx, cy), (cx + w / 2, cy - sag), (cx + w / 2, cy + h - sag), (cx, cy + h)]
+    cover = [(cx - w / 2 - cov, cy - sag + cov * 0.3), (cx, cy + cov * 0.6), (cx + w / 2 + cov, cy - sag + cov * 0.3),
+             (cx + w / 2 + cov, cy + h - sag + cov * 1.6), (cx, cy + h + cov * 1.9),
+             (cx - w / 2 - cov, cy + h - sag + cov * 1.6)]
+    d.polygon([(x + (edge if x > cx else -edge if x < cx else 0), y + (edge if y > cy + h / 2 else -edge))
+               for x, y in cover], fill=WHITE)
+    d.polygon(cover, fill=BLUE_DARK)
+    d.polygon(left, fill=(250, 250, 252))
+    d.polygon(right, fill=(240, 243, 247))
+    d.line((cx, cy, cx, cy + h), fill=(190, 198, 210), width=max(2, int(w * 0.012)))
+    lw = max(2, int(w * 0.022))
+    for side in (-1, 1):
+        for i in range(5):
+            x0, x1 = cx + side * w * 0.07, cx + side * w * (0.40 if i % 2 == 0 else 0.30)
+            y0 = cy + h * (0.2 + 0.15 * i)
+            d.line((x0, y0, x1, y0 - sag * abs(x1 - cx) / (w / 2)), fill=(150, 165, 185), width=lw)
 
 
 def smooth(w, h, paint, bg=(0, 0, 0, 0)):
@@ -121,15 +138,22 @@ def help_icon():
 def main():
     out = lambda name: os.path.join(HERE, name)     # noqa: E731
 
-    # ---- иконка ----
+    # ---- иконка (v2.3): синяя плитка BRT, оранжевый логотип, снизу плата и раскрытая книга-отчёт ----
     logo = Image.open(out("brt_logo.png")).convert("RGBA")
     logo = logo.crop(logo.getbbox())             # убрать прозрачные поля
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    lw = S                                       # логотип во всю ширину, чуть выше центра
+    d = ImageDraw.Draw(img)
+    tile = (S * 0.03, S * 0.03, S * 0.97, S * 0.97)
+    d.rounded_rectangle(tile, radius=S * 0.16, fill=BLUE_DARK)
+    lw = round(S * 0.80)
     lh = round(logo.height * lw / logo.width)
-    img.alpha_composite(logo.resize((lw, lh), Image.LANCZOS), (0, round(S * 0.40 - lh / 2)))
-    # куб в правом нижнем углу, заходит на логотип
-    cube(ImageDraw.Draw(img), cx=S * 0.74, cy=S * 0.74, a=S * 0.25, edge_w=S * 0.022)
+    img.alpha_composite(logo.resize((lw, lh), Image.LANCZOS), (round((S - lw) / 2), round(S * 0.29 - lh / 2)))   # по центру плитки
+    board(d, S * 0.09, S * 0.58, S * 0.45, S * 0.88, edge=S * 0.015)
+    open_book(d, S * 0.69, S * 0.62, S * 0.42, edge=S * 0.015)
+    # всё, что вылезло за скруглённые углы плитки, срезать
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(tile, radius=S * 0.16, fill=255)
+    img.putalpha(Image.composite(img.getchannel("A"), mask, mask))
     img.resize((256, 256), Image.LANCZOS).save(out("icon.png"))
     img.save(out("icon.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
