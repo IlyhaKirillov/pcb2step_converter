@@ -10,11 +10,13 @@
   options  — summary (сводка), checklist (что исправить), recheck (строка «Повторное ревью»);
   sections — [{title, summary («Итог»), new_page, items: [замечание]}];
   замечание — {title, category, blocks: [блок]}; блоки:
-      text    {text}                         — абзацы, **жирный**;
+      text    {text}                         — текст в Markdown (report_md.py): абзацы, заголовки,
+                                               списки, **жирный**, *курсив*, ссылки…;
       image   {img, caption, size}           — рисунок с подписью «Рисунок N — …»;
       compare {img_a, img_b, label, head_a, head_b} — «как сделано → как должно быть»;
-      note    {kind, label, text}            — цветная плашка (Итог, Одобряю, Важно, Критично);
-      link    {text, url}                    — ссылка.
+      note    {kind, label, text}            — цветная плашка (Итог, Одобряю, Важно, Критично),
+                                               текст тоже в Markdown;
+      link    {text, url}                    — ссылка (до v2.4; при открытии становится текстом [текст](адрес)).
 Картинки хранятся отдельно (images: имя -> байты PNG/JPEG), в блоках — только имя.
 
 Черновик — файл .brtreport: zip с report.json и папкой images/.
@@ -32,6 +34,8 @@ import subprocess
 import tempfile
 import zipfile
 from xml.sax.saxutils import escape
+
+import report_md
 
 EXT = ".brtreport"
 FORMAT_VERSION = 1
@@ -103,7 +107,6 @@ def new_block(kind):
         "compare": {"type": "compare", "img_a": "", "img_b": "", "label": "",
                     "head_a": "Как сделано", "head_b": "Как должно быть"},
         "note": {"type": "note", "kind": "summary", "label": NOTES["summary"][0], "text": ""},
-        "link": {"type": "link", "text": "", "url": ""},
     }[kind])
 
 
@@ -235,6 +238,10 @@ def load(path):
         merged = dict(base[k])
         merged.update(rep.get(k) or {})
         rep[k] = merged
+    for sec in rep["sections"]:                  # блок «Ссылка» (до v2.4) -> текст в Markdown
+        for it in sec.get("items", []):
+            it["blocks"] = [report_md.link_block_to_text(b) if b.get("type") == "link" else b
+                            for b in it.get("blocks", [])]
     return rep, images
 
 
@@ -257,21 +264,30 @@ def esc(s):
     return escape(_BAD_XML.sub("", s or ""), {'"': "&quot;"})
 
 
-def r(text, b=False, i=False, color=None, sz=None, arial=False, shd=None, spacing=None, u=False):
+def r(text, b=False, i=False, color=None, sz=None, arial=False, shd=None, spacing=None, u=False,
+      strike=False, mono=False, highlight=None, rstyle=None):
     """Фрагмент текста (w:r). Порядок элементов rPr — по схеме, иначе Word считает файл повреждённым."""
     p = ""
-    if arial:
+    if rstyle:
+        p += '<w:rStyle w:val="%s"/>' % rstyle
+    if mono:
+        p += '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>'
+    elif arial:
         p += ARIAL
     if b:
         p += "<w:b/>"
     if i:
         p += "<w:i/>"
+    if strike:
+        p += "<w:strike/>"
     if color:
         p += '<w:color w:val="%s"/>' % color
     if spacing:
         p += '<w:spacing w:val="%d"/>' % spacing
     if sz:
         p += '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (sz, sz)
+    if highlight:
+        p += '<w:highlight w:val="%s"/>' % highlight
     if u:
         p += '<w:u w:val="single"/>'
     if shd:
@@ -279,17 +295,8 @@ def r(text, b=False, i=False, color=None, sz=None, arial=False, shd=None, spacin
     return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % ("<w:rPr>%s</w:rPr>" % p if p else "", esc(text))
 
 
-def rich(text, sz=None, color=None):
-    """Текст с **жирным** -> фрагменты."""
-    out = []
-    for k, part in enumerate(re.split(r"\*\*(.+?)\*\*", text)):
-        if part:
-            out.append(r(part, b=bool(k % 2), sz=sz, color=color))
-    return "".join(out)
-
-
 def p(content="", jc=None, before=None, after=None, line=None, keep=False, style=None, ind_right=None,
-      page_break_before=False):
+      page_break_before=False, ind_left=None, hanging=None, border_left=None, border_bottom=None):
     pp = ""
     if style:
         pp += '<w:pStyle w:val="%s"/>' % style
@@ -297,12 +304,18 @@ def p(content="", jc=None, before=None, after=None, line=None, keep=False, style
         pp += "<w:keepNext/>"
     if page_break_before:
         pp += "<w:pageBreakBefore/>"
+    if border_left or border_bottom:
+        pp += "<w:pBdr>%s%s</w:pBdr>" % (
+            '<w:left w:val="single" w:sz="18" w:space="8" w:color="%s"/>' % border_left if border_left else "",
+            '<w:bottom w:val="single" w:sz="6" w:space="1" w:color="%s"/>' % border_bottom if border_bottom else "")
     if before is not None or after is not None or line is not None:
         pp += "<w:spacing%s%s%s/>" % (' w:before="%d"' % before if before is not None else "",
                                       ' w:after="%d"' % after if after is not None else "",
                                       ' w:line="%d" w:lineRule="auto"' % line if line else "")
-    if ind_right:
-        pp += '<w:ind w:right="%d"/>' % ind_right
+    if ind_right or ind_left or hanging:
+        pp += "<w:ind%s%s%s/>" % (' w:left="%d"' % ind_left if ind_left else "",
+                                   ' w:right="%d"' % ind_right if ind_right else "",
+                                   ' w:hanging="%d"' % hanging if hanging else "")
     if jc:
         pp += '<w:jc w:val="%s"/>' % jc
     return "<w:p>%s%s</w:p>" % ("<w:pPr>%s</w:pPr>" % pp if pp else "", content)
@@ -427,6 +440,24 @@ def fit(data, max_w, max_h, auto=False):
     return int(w), int(h)
 
 
+EMU_PER_CM = 360000
+TEXT_W_CM = TEXT_W * EMU_PER_TWIP / EMU_PER_CM          # ширина текста на странице, см (17)
+TEXT_H_CM = 29.7 - 4.0                                   # высота текста: A4 минус поля 2 + 2 см
+
+
+def image_cm(data, size="auto"):
+    """Размер рисунка в документе, см: (ширина, высота) — как его поставит image_block."""
+    frac = dict((k, f) for k, _, f in SIZES).get(size)
+    cx, cy = fit(data, int(TEXT_W * EMU_PER_TWIP * (frac or 1.0)), MAX_IMG_H, auto=frac is None)
+    return cx / EMU_PER_CM, cy / EMU_PER_CM
+
+
+def compare_cm(data):
+    """Размер картинки в ячейке сравнения, см."""
+    cx, cy = fit(data, (CMP_COL - 2 * 108) * EMU_PER_TWIP, CMP_MAX_H, auto=True)
+    return cx / EMU_PER_CM, cy / EMU_PER_CM
+
+
 # ---------------------------------------------------------------------------
 # docx: страницы отчёта
 # ---------------------------------------------------------------------------
@@ -519,12 +550,57 @@ class Builder:
             out.append(tbl(widths, rows, border="D9D9D9"))
         return "".join(out)
 
+    # ---- текст в Markdown ----
+    def md_runs(self, runs, sz=None, color=None):
+        out = []
+        for text, f in runs:
+            run = r(text, b=f.get("b"), i=f.get("i"), u=f.get("u") or bool(f.get("link")), strike=f.get("s"),
+                    mono=f.get("code"), highlight="yellow" if f.get("mark") else None,
+                    shd="EEF1F4" if f.get("code") else None, sz=sz,
+                    color=BLUE if f.get("link") else color)
+            url = f.get("link")
+            if url:
+                if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+                    url = "https://" + url
+                run = '<w:hyperlink r:id="%s" w:history="1">%s</w:hyperlink>' % (
+                    self.pk.rel("document", "hyperlink", url, external=True), run)
+            out.append(run)
+        return "".join(out)
+
+    def md(self, text, first="", after=None, last_after=None):
+        """Текст в Markdown -> абзацы Word. first — фрагменты в начало первого абзаца (подпись плашки)."""
+        out = []
+        paras = report_md.parse(text)
+        if not paras and first:
+            paras = [{"kind": "p", "runs": []}]
+        for n, q in enumerate(paras):
+            k = q["kind"]
+            lead = first if n == 0 else ""
+            aft = last_after if (n == len(paras) - 1 and last_after is not None) else after
+            if k == "h":
+                sz = {1: 28, 2: 24, 3: 22}[q["level"]]
+                out.append(p(lead + self.md_runs([(t, dict(f, b=True)) for t, f in q["runs"]], sz=sz,
+                                                 color=BLUE_DARK if q["level"] < 3 else None),
+                             keep=True, before=160, after=60 if aft is None else aft))
+            elif k == "li":
+                left = 360 + 360 * q["level"]
+                out.append(p(lead + r(q["mark"]) + "<w:r><w:tab/></w:r>" + self.md_runs(q["runs"]),
+                             ind_left=left, hanging=300, after=60 if aft is None else aft))
+            elif k == "quote":
+                out.append(p(lead + self.md_runs([(t, dict(f, i=True)) for t, f in q["runs"]], color=GREY),
+                             ind_left=200, border_left="8CC0EA", after=aft))
+            elif k == "hr":
+                out.append(p(lead, border_bottom="BFBFBF", after=aft))
+            else:
+                out.append(p(lead + self.md_runs(q["runs"]), after=aft))
+        return "".join(out)
+
     # ---- разделы ----
     def note(self, kind, label, text, width=TEXT_W):
         _, fill, color = NOTES.get(kind, NOTES["summary"])
-        content = (r(label.strip() + ":  ", b=True, arial=True, color=color) if label.strip() else "") + rich(text)
-        return tbl([width], [tr([tc(width, p(content, after=0), fill=fill, mar=(120, 200, 120, 200),
-                                    valign=None)])]) + p(after=0)
+        lead = r(label.strip() + ":  ", b=True, arial=True, color=color) if label.strip() else ""
+        return tbl([width], [tr([tc(width, self.md(text, first=lead, after=60, last_after=0), fill=fill,
+                                    mar=(120, 200, 120, 200), valign=None)])]) + p(after=0)
 
     def picture(self, name, max_w, max_h, auto=False):
         data = self.images.get(name)
@@ -569,17 +645,6 @@ class Builder:
                             tc(widths[2], cells[1])], cant_split=True))
         return tbl(widths, rows, border="D9D9D9", jc="center") + p(after=0)
 
-    def link(self, b):
-        url = b.get("url", "").strip()
-        text = b.get("text", "").strip() or url
-        if not url:
-            return p(rich(text)) if text else ""
-        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
-            url = "https://" + url
-        rid = self.pk.rel("document", "hyperlink", url, external=True)
-        return p('<w:hyperlink r:id="%s" w:history="1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>'
-                 '<w:t xml:space="preserve">%s</w:t></w:r></w:hyperlink>' % (rid, esc(text)))
-
     def item(self, no, it):
         out = [p(r(no + "  ", b=True, arial=True, color=ORANGE, sz=24) +
                  r(it["title"], b=True, arial=True, color=BLUE_DARK, sz=24) +
@@ -589,11 +654,11 @@ class Builder:
         i = 0
         while i < len(blocks):
             b = blocks[i]
+            if b.get("type") == "link":
+                b = report_md.link_block_to_text(b)
             t = b.get("type")
             if t == "text" and b.get("text", "").strip():
-                for para in b["text"].strip().split("\n"):
-                    if para.strip():
-                        out.append(p(rich(para.strip())))
+                out.append(self.md(b["text"]))
             elif t == "image":
                 out.append(self.image_block(b))
             elif t == "compare":
@@ -605,8 +670,6 @@ class Builder:
                 continue
             elif t == "note" and (b.get("text", "").strip() or b.get("label", "").strip()):
                 out.append(self.note(b.get("kind"), b.get("label", ""), b.get("text", "")))
-            elif t == "link":
-                out.append(self.link(b))
             i += 1
         return "".join(out)
 
