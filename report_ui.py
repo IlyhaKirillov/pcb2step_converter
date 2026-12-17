@@ -1,23 +1,30 @@
 # -*- coding: utf-8 -*-
 """
-Раздел «Отчёты» (v2.3): конструктор отчёта или ревью в окне программы.
+Раздел «Отчёты» (v2.3, доработан в v2.4): конструктор отчёта или ревью в окне программы.
 
-Слева — дерево: титульный лист, разделы, подразделы (замечания) (номера 1.1, 1.2… считаются сами).
-Справа — свойства выбранного: поля обложки, раздел (название, «Итог»), подраздел (заголовок,
-категория, блоки: текст, рисунок, сравнение «как сделано → как должно быть», плашка, ссылка).
+Слева — дерево: титульный лист, разделы, подразделы (замечания) (номера 1.1, 1.2… считаются сами);
+порядок — стрелками или перетаскиванием мышью.
+В середине — свойства выбранного: поля обложки, раздел (название, «Итог»), подраздел (заголовок,
+категория, блоки: текст в Markdown, рисунок, сравнение «как сделано → как должно быть», плашка).
+Блоки тоже перетаскиваются за заголовок. Выделили слова в тексте — рядом панель оформления (FormatBar).
+Справа по кнопке «Предпросмотр» — примерный вид документа (report_view.py).
 Картинки: «Файл…», Ctrl+V (скриншот из буфера) или перетаскивание файла из проводника.
 Сборка Word/PDF — report.py; кнопка «Создать отчёт» — общая кнопка внизу окна (app.start).
 """
 
 import ctypes
+import io
 import os
+import re
 import threading
 import traceback
 import tkinter as tk
 from ctypes import wintypes
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import report
+import report_md
+import report_view
 import ui_style
 from ui_style import BRT, FONT
 
@@ -30,25 +37,245 @@ NOTE_NAMES = [report.NOTES[k][0] for k in NOTE_KEYS]
 SIZE_KEYS = [k for k, *_ in report.SIZES]
 SIZE_NAMES = [name for _, name, _ in report.SIZES]
 BLOCK_NAMES = {"text": "Текст", "image": "Рисунок", "compare": "Сравнение: как сделано → как должно быть",
-               "note": "Плашка", "link": "Ссылка"}
+               "note": "Плашка"}
+# справка «?» у «Текста» и «Плашки»: как написать -> что получится
+MD_ROWS = [
+    ("**слово**", "жирный", {"b": True}),
+    ("*слово*", "курсив", {"i": True}),
+    ("<u>слово</u>", "подчёркнутый", {"u": True}),
+    ("~~слово~~", "зачёркнутый", {"s": True}),
+    ("==слово==", "выделенный маркером", {"mark": True}),
+    ("`R12`", "код, обозначение, имя файла", {"code": True}),
+    ("[текст](https://…)", "ссылка: в документе щёлкается и открывает сайт, файл или папку", {"link": True}),
+    ("# Заголовок", "крупный заголовок внутри подраздела (## и ### — помельче)", {"h": True}),
+    ("- пункт", "пункт списка с точкой; два пробела в начале — вложенный пункт", {}),
+    ("1. пункт", "нумерованный список (номера идут подряд сами)", {}),
+    ("- [ ] дело", "пункт с пустым флажком (- [x] — с отмеченным)", {}),
+    ("> текст", "цитата, например из регламента: серым курсивом с полосой слева", {"quote": True}),
+    ("---", "горизонтальная линия-разделитель", {}),
+    ("\\*", "просто звёздочка, без оформления (так же \\_ \\# \\`)", {}),
+]
+MD_HELP_TOP = ("Текст можно оформлять, как в Obsidian (это называется Markdown): вокруг слов ставятся значки. "
+               "Писать их руками не обязательно — выделите слова мышью, и рядом появится панель с кнопками.")
+MD_HELP_BOTTOM = ("Каждая новая строка — новый абзац. В строке, где стоит курсор, значки видны, чтобы их можно было "
+                  "поправить; в остальных строках они прячутся и текст сразу показан оформленным. В документ Word "
+                  "попадает уже оформленный текст, без значков.")
 IMAGE_FILES = [("Картинки", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"), ("Все файлы", "*.*")]
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
 
 # ---- тексты подсказок «?» (простыми словами) ----
-HELP_CONTENT = [
-    ("report_preview",
-     "Так каждый вид содержания выглядит в готовом отчёте\n"
-     "Текст — обычные абзацы. Каждая новая строка — новый абзац. Слова в двойных звёздочках **вот так** "
-     "станут жирными.\n"
-     "Рисунок — скриншот или фото по центру страницы, под ним подпись «Рисунок N — …». Номер ставится сам, "
-     "размер выбирается в списке «Размер в документе».\n"
-     "Сравнение — две картинки со стрелкой: слева как сделано сейчас, справа как надо. Удобно, чтобы показать "
-     "ошибку и правильный вариант. Несколько сравнений подряд складываются в одну таблицу.\n"
-     "Плашка — цветная полоса с коротким выводом: синяя «Итог», зелёная «Одобряю», оранжевая «Важно», "
-     "красная «Критично». Подпись можно поменять.\n"
-     "Ссылка — текст, по которому в документе можно щёлкнуть: откроется сайт, файл или папка в облаке.\n"
-     "В отчёте всё идёт в том же порядке, что здесь; порядок меняют стрелки ↑ ↓ справа на каждом блоке."),
+CONTENT_HELP = [
+    ("Текст", "Обычные абзацы: каждая новая строка — новый абзац. Можно оформлять как в Obsidian (Markdown): "
+              "**жирный**, *курсив*, <u>подчёркнутый</u>, ~~зачёркнутый~~, `код`, [текст ссылки](адрес), "
+              "заголовки # / ## / ###, списки «- пункт» и «1. пункт», цитата «> текст». Проще всего выделить "
+              "слова мышью — появится панель с кнопками."),
+    ("Рисунок", "Скриншот или фото по центру страницы, под ним подпись «Рисунок N — …». Номер ставится сам, "
+                "размер выбирается в списке «Размер в документе» (там же видно, сколько сантиметров он займёт)."),
+    ("Сравнение", "Две картинки со стрелкой: слева как сделано сейчас, справа как надо. Удобно, чтобы показать "
+                  "ошибку и правильный вариант. Несколько сравнений подряд складываются в одну таблицу."),
+    ("Плашка", "Цветная полоса с коротким выводом: синяя «Итог», зелёная «Одобряю», оранжевая «Важно», "
+               "красная «Критично». Подпись можно поменять, текст оформляется так же, как в «Тексте»."),
+    ("Порядок", "В отчёте всё идёт в том же порядке, что здесь. Блок можно перетащить мышью за его заголовок "
+                "или двигать стрелками ↑ ↓."),
 ]
+
+SIZE_HELP = ("Сколько места займёт рисунок на странице A4. Ширина текста на странице — 17 см (поля по 2 см). "
+             "Высота считается по пропорциям картинки, но не больше 20 см.")
+SIZE_AUTO_HELP = ("«Как на экране» — картинка в своём настоящем размере (как на мониторе при 100 %), но не шире "
+                  "17 см. Маленький скриншот кнопки останется маленьким, большой скриншот окна ужмётся до ширины "
+                  "страницы.")
+
+PREVIEW_HELP = ("Примерный вид документа: шрифты, цвета, оформление текста, плашки и рисунки в их настоящем "
+                "размере (под подписью — сколько сантиметров займёт рисунок). Обновляется сам, пока вы "
+                "набираете. Это приближение: где Word перенесёт страницу, здесь не видно — серые полосы "
+                "показывают только обязательные разрывы (обложка, сводка, разделы с новой страницы). Точный вид — "
+                "«Создать отчёт» с галочкой PDF.")
+
+
+def content_help(box):
+    """Подсказка «?» у «Содержание»: картинка-пример и описание блоков с линиями между ними."""
+    if ui_style.image("report_preview"):
+        tk.Label(box, image=ui_style.image("report_preview"), bg="#FFFFFF", bd=1, relief="solid").pack(anchor="w")
+    tk.Label(box, text="Так каждый вид содержания выглядит в готовом отчёте", bg="#FFFFFF", fg=BRT["text"],
+             font=(FONT, 9, "bold"), anchor="w").pack(fill="x", pady=(6, 2))
+    width = ui_style.image("report_preview").width() if ui_style.image("report_preview") else 620
+    for n, (name, text) in enumerate(CONTENT_HELP):
+        if n:
+            tk.Frame(box, height=1, bg=BRT["line"]).pack(fill="x", pady=4)
+        row = tk.Frame(box, bg="#FFFFFF")
+        row.pack(fill="x")
+        tk.Label(row, text=name, bg="#FFFFFF", fg=BRT["blue_dark"], font=(FONT, 9, "bold"), width=11,
+                 anchor="nw").pack(side="left", anchor="n")
+        tk.Label(row, text=text, bg="#FFFFFF", fg=BRT["text"], font=(FONT, 9), justify="left", anchor="w",
+                 wraplength=width - 100).pack(side="left", fill="x")
+
+
+def size_legend(box):
+    """Подсказка «?» у «Размер в документе»: мини-страницы A4 с рисунком каждого размера."""
+    tk.Label(box, text=SIZE_HELP, justify="left", anchor="w", wraplength=560, bg="#FFFFFF", fg=BRT["text"],
+             font=(FONT, 9)).pack(fill="x", pady=(0, 6))
+    k = 5.2                                              # пикселей на сантиметр на схеме
+    pw, ph, m = 21 * k, 29.7 * k, 2 * k
+    cv = tk.Canvas(box, bg="#FFFFFF", highlightthickness=0, width=4 * (pw + 22), height=ph + 44)
+    cv.pack(anchor="w")
+    for n, (key, name, frac) in enumerate(report.SIZES[1:]):
+        x0 = 4 + n * (pw + 22)
+        cv.create_rectangle(x0, 2, x0 + pw, 2 + ph, outline="#B8C4D0", fill="#FFFFFF")
+        for line in range(3):                            # строки текста над рисунком
+            y = 2 + m + 4 + line * 6
+            cv.create_line(x0 + m, y, x0 + pw - m - (18 if line == 2 else 0), y, fill="#D5DCE4", width=2)
+        w_cm = report.TEXT_W_CM * frac
+        h_cm = w_cm * 0.6                                # пример: скриншот 5:3
+        iw, ih = w_cm * k, h_cm * k
+        ix, iy = x0 + pw / 2 - iw / 2, 2 + m + 26
+        cv.create_rectangle(ix, iy, ix + iw, iy + ih, fill="#8CC0EA", outline="#4091D0")
+        cv.create_text(x0 + pw / 2, 2 + ph + 12, text=name, font=(FONT, 9, "bold"), fill=BRT["text"])
+        cv.create_text(x0 + pw / 2, 2 + ph + 30, text="≈ %s × %s см" % (fmt_cm(w_cm), fmt_cm(h_cm)),
+                       font=(FONT, 8), fill=BRT["muted"])
+    tk.Label(box, text=SIZE_AUTO_HELP, justify="left", anchor="w", wraplength=560, bg="#FFFFFF", fg=BRT["text"],
+             font=(FONT, 9)).pack(fill="x", pady=(8, 0))
+    tk.Label(box, text="Пример на схеме — скриншот с пропорциями 5:3. Для вашей картинки точный размер написан "
+                       "под списком.", justify="left", anchor="w", wraplength=560, bg="#FFFFFF",
+             fg=BRT["muted"], font=(FONT, 8)).pack(fill="x", pady=(4, 0))
+
+
+def md_help(box):
+    """Подсказка «?» у «Текста» и «Плашки»: таблица «как написать — что получится»."""
+    tk.Label(box, text=MD_HELP_TOP, justify="left", anchor="w", wraplength=560, bg="#FFFFFF", fg=BRT["text"],
+             font=(FONT, 9)).pack(fill="x", pady=(0, 6))
+    grid = tk.Frame(box, bg="#FFFFFF")
+    grid.pack(fill="x")
+    for col, head in enumerate(("Как написать", "Что получится")):
+        tk.Label(grid, text=head, bg="#FFFFFF", fg=BRT["blue_dark"], font=(FONT, 9, "bold"), anchor="w").grid(
+            row=0, column=col, sticky="w", padx=(0, 18), pady=(0, 2))
+    for n, (src, what, f) in enumerate(MD_ROWS, 1):
+        if n > 1:
+            tk.Frame(grid, height=1, bg=BRT["line"]).grid(row=2 * n - 1, column=0, columnspan=2, sticky="ew")
+        tk.Label(grid, text=src, bg="#F3F6F9", fg=BRT["text"], font=("Consolas", 9), anchor="w", padx=4).grid(
+            row=2 * n, column=0, sticky="w", padx=(0, 18), pady=2)
+        style = ("bold " if f.get("b") or f.get("h") else "") + ("italic " if f.get("i") or f.get("quote") else "") + \
+            ("underline " if f.get("u") or f.get("link") else "") + ("overstrike" if f.get("s") else "")
+        font = ("Consolas" if f.get("code") else FONT, 11 if f.get("h") else 9, style.strip() or "normal")
+        tk.Label(grid, text=what, font=font, anchor="w", justify="left", wraplength=360,
+                 bg="#FFFF00" if f.get("mark") else "#EEF1F4" if f.get("code") else "#FFFFFF",
+                 fg=BRT["blue"] if f.get("link") else BRT["blue_dark"] if f.get("h") else
+                 BRT["muted"] if f.get("quote") else BRT["text"]).grid(row=2 * n, column=1, sticky="w", pady=2)
+    tk.Label(box, text=MD_HELP_BOTTOM, justify="left", anchor="w", wraplength=560, bg="#FFFFFF", fg=BRT["text"],
+             font=(FONT, 9)).pack(fill="x", pady=(8, 0))
+
+
+class LiveMD:
+    """Живая разметка в поле ввода, как в Obsidian: текст сразу показан оформленным, значки Markdown
+    спрятаны (тег с elide — в самом тексте они остаются и сохраняются в черновик). В строке с курсором
+    (и в выделенных строках) значки видны серым, чтобы их можно было поправить."""
+
+    def __init__(self, t):
+        self.t = t
+        self.job = None
+        self.fonts = set()
+        t.tag_configure("md_hide", elide=True)
+        t.tag_configure("md_mark", foreground="#A3AFBD")
+        t.tag_configure("md_u", underline=True)
+        t.tag_configure("md_s", overstrike=True)
+        t.tag_configure("md_hl", background="#FFF2A8")
+        t.tag_configure("md_code", background="#EEF1F4")
+        t.tag_configure("md_link", foreground=BRT["blue"], underline=True)
+        t.tag_configure("md_bullet", foreground=BRT["orange_dark"])
+        t.tag_configure("md_hr", foreground="#A3AFBD", overstrike=True)
+        t.tag_configure("md_quote", foreground=BRT["muted"], lmargin1=4, lmargin2=4, lmargincolor="#8CC0EA")
+        for ev in ("<KeyRelease>", "<ButtonRelease-1>", "<FocusIn>", "<FocusOut>", "<B1-Motion>"):
+            t.bind(ev, lambda e: self.schedule(), add="+")
+        self.refresh()
+
+    def schedule(self):
+        if self.job is None:
+            self.job = self.t.after_idle(self.refresh)
+
+    def active_lines(self):
+        t = self.t
+        try:
+            if t.focus_get() is not t:
+                return set()
+        except (KeyError, tk.TclError):
+            return set()
+        lines = {int(t.index("insert").split(".")[0])}
+        if t.tag_ranges("sel"):
+            a = int(t.index("sel.first").split(".")[0])
+            b = int(t.index("sel.last").split(".")[0])
+            lines.update(range(a, b + 1))
+        return lines
+
+    def font_tag(self, b, i, code, h):
+        name = "md_f%d%d%d%d" % (b, i, code, h)
+        if name not in self.fonts:
+            size = {0: 10, 1: 14, 2: 12, 3: 11}[h]
+            style = ("bold " if b or h else "") + ("italic" if i else "")
+            self.t.tag_configure(name, font=("Consolas" if code else FONT, size - (1 if code else 0),
+                                             style.strip() or "normal"),
+                                 foreground=BRT["blue_dark"] if h and h < 3 else "")
+            self.fonts.add(name)
+        return name
+
+    def refresh(self):
+        self.job = None
+        t = self.t
+        if not t.winfo_exists():
+            return
+        for tag in t.tag_names():
+            if tag.startswith("md_"):
+                t.tag_remove(tag, "1.0", "end")
+        active = self.active_lines()
+        last = int(t.index("end-1c").split(".")[0])
+        for n in range(1, last + 1):
+            line = t.get("%d.0" % n, "%d.end" % n)
+            if not line.strip():
+                continue
+            kind, styles, marks = report_md.line_spans(line)
+            h = int(kind[1]) if kind in ("h1", "h2", "h3") else 0
+            # стиль каждого символа -> отрезки с одинаковым шрифтом
+            flags = [set() for _ in line]
+            for a, b, st in styles:
+                for k in range(a, min(b, len(line))):
+                    flags[k].add(st)
+            k = 0
+            while k < len(line):
+                f = flags[k]
+                j = k
+                while j < len(line) and flags[j] == f:
+                    j += 1
+                idx_a, idx_b = "%d.%d" % (n, k), "%d.%d" % (n, j)
+                t.tag_add(self.font_tag("b" in f, "i" in f, "code" in f, h), idx_a, idx_b)
+                for st, tag in (("u", "md_u"), ("s", "md_s"), ("mark", "md_hl"), ("code", "md_code"),
+                                ("link", "md_link"), ("bullet", "md_bullet"), ("num", "md_bullet"),
+                                ("task", "md_bullet"), ("hr", "md_hr")):
+                    if st in f:
+                        t.tag_add(tag, idx_a, idx_b)
+                k = j
+            if kind == "quote":
+                t.tag_add("md_quote", "%d.0" % n, "%d.end" % n)
+            for a, b in marks:
+                t.tag_add("md_mark" if n in active else "md_hide", "%d.%d" % (n, a), "%d.%d" % (n, b))
+        t.tag_raise("md_hide")
+
+
+def fmt_cm(v):
+    return ("%.1f" % v).replace(".", ",")
+
+
+def size_text(data, size):
+    """«≈ 10,2 × 6,1 см — около четверти страницы» для подписи под списком размеров."""
+    if not data:
+        return "Размер появится, когда будет картинка"
+    try:
+        w, h = report.image_cm(data, size)
+    except Exception:
+        return ""
+    part = h / report.TEXT_H_CM
+    share = ("меньше пятой части страницы" if part < 0.2 else "около четверти страницы" if part < 0.3 else
+             "около трети страницы" if part < 0.42 else "около половины страницы" if part < 0.6 else
+             "больше половины страницы" if part < 0.85 else "почти вся страница")
+    return "≈ %s × %s см — %s" % (fmt_cm(w), fmt_cm(h), share)
+
 
 CAT_HELP = {
     "critical": "Ошибка, из-за которой плата не заработает, сгорит, не соберётся или не пройдёт регламент. "
@@ -151,6 +378,204 @@ class FileDrop:
 
 
 # ---------------------------------------------------------------------------
+# панель оформления над выделенным текстом (как в Obsidian/Notion): кнопка оборачивает выделенное
+# в разметку Markdown или снимает её, если она уже есть
+# ---------------------------------------------------------------------------
+INLINE_MARKS = {"bold": ("**", "**"), "italic": ("*", "*"), "underline": ("<u>", "</u>"),
+                "strike": ("~~", "~~"), "code": ("`", "`")}
+
+
+class FormatBar:
+    BUTTONS = [("Ж", "bold", "Жирный  **текст**"), ("К", "italic", "Курсив  *текст*"),
+               ("Ч", "underline", "Подчёркнутый  <u>текст</u>"), ("S", "strike", "Зачёркнутый  ~~текст~~"),
+               ("код", "code", "Код или обозначение  `R12`"), ("ссылка", "link", "Ссылка  [текст](адрес)"),
+               ("H", "heading", "Заголовок: ## → ### → обычный текст"), ("•", "bullet", "Список  - пункт"),
+               ("1.", "number", "Нумерованный список  1. пункт")]
+
+    def __init__(self, root):
+        self.root = root
+        self.win = None
+        self.t = None
+        self.tip = None
+
+    def attach(self, t):
+        t.bind("<ButtonRelease-1>", lambda e: self.root.after(10, self.update, t), add="+")
+        t.bind("<KeyRelease>", lambda e: self.root.after(10, self.update, t), add="+")
+        t.bind("<FocusOut>", lambda e: self.root.after(200, self.hide_if_lost), add="+")
+        t.bind("<Escape>", lambda e: self.hide(), add="+")
+        t.bind("<Destroy>", lambda e: self.hide() if self.t is t else None, add="+")
+
+    def update(self, t):
+        try:
+            has_sel = bool(t.tag_ranges("sel")) and t.get("sel.first", "sel.last").strip()
+        except tk.TclError:
+            has_sel = False
+        if has_sel:
+            self.show(t)
+        elif self.t is t:
+            self.hide()
+
+    def hide_if_lost(self):
+        if self.t is None:
+            return
+        try:
+            if self.root.focus_get() is not self.t:
+                self.hide()
+        except (KeyError, tk.TclError):
+            self.hide()
+
+    def hide(self):
+        if self.win is not None:
+            self.win.destroy()
+        self.win, self.t = None, None
+        self.hide_tip()
+
+    def show(self, t):
+        bb = t.bbox("sel.first")
+        if not bb:
+            return
+        if self.win is None or self.t is not t:
+            self.hide()
+            self.t = t
+            self.win = tk.Toplevel(t)
+            self.win.wm_overrideredirect(True)
+            self.win.attributes("-topmost", True)
+            box = tk.Frame(self.win, bg=BRT["blue_dark"], padx=2, pady=2)
+            box.pack()
+            for text, act, tip in self.BUTTONS:
+                font = (FONT, 10, "bold" if act == "bold" else "normal",
+                        "italic" if act == "italic" else "roman")
+                b = tk.Label(box, text=text, bg=BRT["blue_dark"], fg="white", font=font, padx=7, pady=2,
+                             cursor="hand2")
+                if act == "underline":
+                    b.configure(font=(FONT, 10, "underline"))
+                elif act == "strike":
+                    b.configure(font=(FONT, 10, "overstrike"))
+                b.pack(side="left")
+                b.bind("<ButtonPress-1>", lambda e, a=act: self.apply(a))
+                b.bind("<Enter>", lambda e, w=b, tx=tip: (w.configure(bg=BRT["blue"]), self.show_tip(w, tx)))
+                b.bind("<Leave>", lambda e, w=b: (w.configure(bg=BRT["blue_dark"]), self.hide_tip()))
+        self.win.update_idletasks()
+        x = t.winfo_rootx() + bb[0]
+        y = t.winfo_rooty() + bb[1] - self.win.winfo_reqheight() - 6
+        if y < 0:
+            y = t.winfo_rooty() + bb[1] + bb[3] + 6
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.win.winfo_reqwidth() - 4))
+        self.win.wm_geometry("+%d+%d" % (x, y))
+
+    def show_tip(self, w, text):
+        self.hide_tip()
+        self.tip = tk.Toplevel(w)
+        self.tip.wm_overrideredirect(True)
+        self.tip.attributes("-topmost", True)
+        tk.Label(self.tip, text=text, bg="#FFFFFF", fg=BRT["text"], font=(FONT, 9), relief="solid", bd=1,
+                 padx=6, pady=2).pack()
+        self.tip.wm_geometry("+%d+%d" % (w.winfo_rootx(), w.winfo_rooty() + w.winfo_height() + 4))
+
+    def hide_tip(self):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+    def apply(self, act):
+        t = self.t
+        if t is None or not t.tag_ranges("sel"):
+            return
+        a, b = t.index("sel.first"), t.index("sel.last")
+        t.edit_separator()
+        if act in INLINE_MARKS:
+            a, b = self.wrap(t, a, b, *INLINE_MARKS[act], italic=act == "italic")
+        elif act == "link":
+            sel = t.get(a, b)
+            url = simpledialog.askstring("Ссылка", "Адрес (сайт, файл, папка в облаке):", parent=t.winfo_toplevel(),
+                                         initialvalue=sel if re.match(r"https?://", sel) else "https://")
+            if not url or url.strip() in ("https://", "http://"):
+                t.focus_set()
+                return
+            new = "[%s](%s)" % (sel, url.strip())
+            t.delete(a, b)
+            t.insert(a, new)
+            b = t.index("%s+%dc" % (a, len(new)))
+        else:
+            a, b = self.lines(t, a, b, act)
+        t.edit_separator()
+        t.tag_remove("sel", "1.0", "end")
+        t.tag_add("sel", a, b)
+        t.focus_set()
+        if hasattr(t, "live_md"):
+            t.live_md.schedule()
+        self.root.after(10, self.update, t)
+
+    @staticmethod
+    def wrap(t, a, b, op, cl, italic=False):
+        """Обернуть выделенное в op…cl или снять разметку, если она уже есть (внутри или вокруг)."""
+        sel = t.get(a, b)
+        n_op, n_cl = len(op), len(cl)
+
+        def stars(text, from_end):
+            """Сколько звёздочек подряд с края (для курсива: 1 или 3 — курсив, 2 — это жирный)."""
+            text = text[::-1] if from_end else text
+            return len(text) - len(text.lstrip("*"))
+        if italic:
+            inner = stars(sel, False) in (1, 3) and stars(sel, True) in (1, 3) and len(sel.strip("*"))
+            outer = stars(t.get("%s-3c" % a, a), True) in (1, 3) and stars(t.get(b, "%s+3c" % b), False) in (1, 3)
+        else:
+            inner = len(sel) > n_op + n_cl and sel.startswith(op) and sel.endswith(cl)
+            outer = t.get("%s-%dc" % (a, n_op), a) == op and t.get(b, "%s+%dc" % (b, n_cl)) == cl
+        if inner:                                   # выделено вместе с разметкой — снять
+            new = sel[n_op:len(sel) - n_cl]
+            t.delete(a, b)
+            t.insert(a, new)
+            return a, t.index("%s+%dc" % (a, len(new)))
+        if outer:                                   # разметка вокруг выделения — снять
+            t.delete(b, "%s+%dc" % (b, n_cl))
+            t.delete("%s-%dc" % (a, n_op), a)
+            a2 = t.index("%s-%dc" % (a, n_op))
+            return a2, t.index("%s+%dc" % (a2, len(sel)))
+        t.insert(b, cl)
+        t.insert(a, op)
+        a2 = t.index("%s+%dc" % (a, n_op))
+        return a2, t.index("%s+%dc" % (a2, len(sel)))
+
+    @staticmethod
+    def lines(t, a, b, act):
+        """Заголовок / список — для всех строк, задетых выделением."""
+        la, lb = t.index("%s linestart" % a), t.index("%s lineend" % (b if not b.endswith(".0") or b == a
+                                                                       else b + "-1c"))
+        rows = t.get(la, lb).split("\n")
+        if act == "heading":
+            def cycle(row):
+                if row.startswith("### "):
+                    return row[4:]
+                if row.startswith("## "):
+                    return "### " + row[3:]
+                if row.startswith("# "):
+                    return "## " + row[2:]
+                return "## " + row
+            rows = [cycle(r) for r in rows]
+        elif act == "bullet":
+            if all(re.match(r"\s*[-*+] ", r) for r in rows if r.strip()):
+                rows = [re.sub(r"^(\s*)[-*+] ", r"\1", r) for r in rows]
+            else:
+                rows = [re.sub(r"^(\s*)(?:\d+[.)] )?", r"\1- ", r) if r.strip() else r for r in rows]
+        elif act == "number":
+            if all(re.match(r"\s*\d+[.)] ", r) for r in rows if r.strip()):
+                rows = [re.sub(r"^(\s*)\d+[.)] ", r"\1", r) for r in rows]
+            else:
+                n, out = 0, []
+                for r in rows:
+                    if r.strip():
+                        n += 1
+                        r = re.sub(r"^(\s*)(?:[-*+] |\d+[.)] )?", lambda m: "%s%d. " % (m.group(1), n), r)
+                    out.append(r)
+                rows = out
+        new = "\n".join(rows)
+        t.delete(la, lb)
+        t.insert(la, new)
+        return la, t.index("%s+%dc" % (la, len(new)))
+
+
+# ---------------------------------------------------------------------------
 class ReportEditor(ttk.Frame):
     def __init__(self, parent, app, last, help_icon):
         super().__init__(parent)
@@ -163,6 +588,9 @@ class ReportEditor(ttk.Frame):
         self.sel = ("cover",)
         self.thumbs = []                     # картинки редактора (ссылки держим, иначе Tk их выгрузит)
         self.slots = {}                      # виджет места под картинку -> функция(источник)
+        self.block_frames = []               # рамки блоков открытого подраздела (для перетаскивания)
+        self.drag = None                     # перетаскивание в дереве или блока: что и куда
+        self.fmt = FormatBar(app)
 
         paned = tk.PanedWindow(self, orient="horizontal", bg=BRT["bg"], bd=0, sashwidth=12, sashrelief="flat",
                                opaqueresize=True, sashcursor="sb_h_double_arrow")
@@ -197,6 +625,11 @@ class ReportEditor(ttk.Frame):
         for k, color in CAT_COLORS.items():
             self.tree.tag_configure(k, foreground=color)
         self.tree.bind("<<TreeviewSelect>>", self.on_tree)
+        # перетаскивание разделов и подразделов мышью; оранжевая линия — куда упадёт
+        self.tree.bind("<ButtonPress-1>", self.tree_press, add="+")
+        self.tree.bind("<B1-Motion>", self.tree_motion, add="+")
+        self.tree.bind("<ButtonRelease-1>", self.tree_release, add="+")
+        self.tree_line = tk.Frame(tf, bg=BRT["orange"], height=3)
         opt = ttk.Frame(it, style="Card.TFrame")
         opt.pack(fill="x", pady=(8, 0))
         self.v_pdf = tk.BooleanVar(value=last.get("report_pdf", True))
@@ -220,8 +653,17 @@ class ReportEditor(ttk.Frame):
         c_ed, ie = ui_style.card(paned, " ")
         paned.add(c_ed, minsize=420, stretch="always")
         self.ed_title = ie.head.winfo_children()[0]
+        self.btn_preview = ttk.Button(ie.head, style="Small.TButton", command=self.toggle_preview)
+        self.btn_preview.pack(side="right")
         self.scroll = ui_style.ScrollArea(ie)
         self.scroll.pack(fill="both", expand=True)
+
+        # ---- ещё правее (по кнопке): предпросмотр документа ----
+        self.c_pv, ipv = ui_style.card(paned, "Предпросмотр", PREVIEW_HELP, help_icon)
+        self.preview = report_view.PreviewPane(ipv, self)
+        self.preview.pack(fill="both", expand=True)
+        self.pv_width = int(last.get("report_preview_w", 620))
+        self.pv_on = False
 
         self.drop = FileDrop(app)
         top = app.winfo_toplevel()
@@ -238,12 +680,25 @@ class ReportEditor(ttk.Frame):
         self.report_dir = last.get("report_dir", "")
         self.refresh_tree()
         self.select(("cover",))
+        self.toggle_preview(bool(last.get("report_preview", False)))
 
     # ---------- состояние ----------
     def touch(self):
         if not self.dirty:
             self.dirty = True
             self.show_file()
+        self.preview.schedule()
+
+    def toggle_preview(self, show=None):
+        show = not self.pv_on if show is None else show
+        if show and not self.pv_on:
+            self.paned.add(self.c_pv, minsize=320, width=self.pv_width, stretch="always")
+            self.after(60, lambda: (self.preview.render(), self.preview.goto(self.sel)))
+        elif not show and self.pv_on:
+            self.pv_width = self.c_pv.winfo_width() or self.pv_width
+            self.paned.forget(self.c_pv)
+        self.pv_on = show
+        self.btn_preview.configure(text="Скрыть предпросмотр" if show else "Предпросмотр")
 
     def show_file(self):
         name = os.path.basename(self.path) if self.path else "новый отчёт (не сохранён)"
@@ -251,8 +706,10 @@ class ReportEditor(ttk.Frame):
 
     def settings(self):
         """Для last.json при закрытии программы."""
+        if self.pv_on and self.c_pv.winfo_width() > 1:
+            self.pv_width = self.c_pv.winfo_width()
         return {"report_path": self.path, "report_pdf": self.v_pdf.get(), "report_open": self.v_open.get(),
-                "report_dir": self.report_dir}
+                "report_dir": self.report_dir, "report_preview": self.pv_on, "report_preview_w": self.pv_width}
 
     def confirm_discard(self):
         """Перед «Новый», «Открыть» и закрытием: True — можно продолжать."""
@@ -270,6 +727,7 @@ class ReportEditor(ttk.Frame):
         self.rep, self.images, self.path, self.dirty = report.new_report(), report.Images(), None, False
         self.refresh_tree()
         self.select(("cover",))
+        self.preview.schedule(50)
 
     def open_dialog(self):
         if not self.confirm_discard():
@@ -289,6 +747,7 @@ class ReportEditor(ttk.Frame):
         self.path, self.dirty = p, False
         self.refresh_tree()
         self.select(("cover",))
+        self.preview.schedule(50)
         self.app.log("Отчёт: открыт черновик " + p)
 
     def save(self, ask=False):
@@ -350,6 +809,7 @@ class ReportEditor(ttk.Frame):
         self.tree.selection_set(iid)
         self.tree.see(iid)
         self.build_editor()
+        self.preview.goto(sel)
 
     def on_tree(self, _e=None):
         s = self.tree.selection()
@@ -360,6 +820,7 @@ class ReportEditor(ttk.Frame):
         if sel != self.sel:
             self.sel = sel
             self.build_editor()
+            self.preview.goto(sel)
 
     def cur_section_index(self):
         return self.sel[1] if self.sel[0] in ("sec", "item") else None
@@ -425,12 +886,110 @@ class ReportEditor(ttk.Frame):
         self.refresh_tree()
         self.select(nxt)
 
+    # ---------- перетаскивание в дереве ----------
+    @staticmethod
+    def parse_iid(iid):
+        parts = iid.split("_")
+        return (parts[0],) + tuple(int(x) for x in parts[1:])
+
+    def tree_press(self, e):
+        row = self.tree.identify_row(e.y)
+        self.drag = {"where": "tree", "src": self.parse_iid(row), "y": e.y, "on": False} \
+            if row and row != "cover" else None
+
+    def row_box(self, iid):
+        bb = self.tree.bbox(iid)
+        return (bb[1], bb[1] + bb[3]) if bb else None
+
+    def tree_target(self, y):
+        """Куда упадёт перетаскиваемое: (номер раздела или (раздел, место), y линии) или None."""
+        src = self.drag["src"]
+        secs = self.rep["sections"]
+        if src[0] == "sec":
+            spans = []
+            for si, sec in enumerate(secs):
+                top = self.row_box(self.iid(("sec", si)))
+                last = self.iid(("item", si, len(sec["items"]) - 1)) if sec["items"] else self.iid(("sec", si))
+                bot = self.row_box(last) or top
+                if top:
+                    spans.append((si, top[0], bot[1]))
+            for si, top, bot in spans:
+                if y < (top + bot) / 2:
+                    return si, top
+            return (len(secs), spans[-1][2]) if spans else None
+        row = self.tree.identify_row(y)
+        if not row:                                       # ниже всех строк — в конец последнего раздела
+            if not secs:
+                return None
+            sj = len(secs) - 1
+            last = self.iid(("item", sj, len(secs[sj]["items"]) - 1)) if secs[sj]["items"] else self.iid(("sec", sj))
+            box = self.row_box(last)
+            return ((sj, len(secs[sj]["items"])), box[1]) if box else None
+        t = self.parse_iid(row)
+        box = self.row_box(row)
+        if t[0] == "cover":
+            return ((0, 0), box[1]) if secs else None
+        if t[0] == "sec":
+            return (t[1], 0), box[1]
+        before = y < (box[0] + box[1]) / 2
+        return (t[1], t[2] if before else t[2] + 1), box[0] if before else box[1]
+
+    def tree_motion(self, e):
+        d = self.drag
+        if not d or d["where"] != "tree":
+            return
+        if not d["on"]:
+            if abs(e.y - d["y"]) < 6:
+                return
+            d["on"] = True
+            self.tree.configure(cursor="sb_v_double_arrow")
+        tg = self.tree_target(e.y)
+        d["target"] = tg
+        if tg is None:
+            self.tree_line.place_forget()
+        else:
+            self.tree_line.place(in_=self.tree, x=0, y=max(0, tg[1] - 1), relwidth=1, height=3)
+
+    def tree_release(self, e):
+        d, self.drag = self.drag, None
+        if not d or d["where"] != "tree" or not d["on"]:
+            return
+        self.tree.configure(cursor="")
+        self.tree_line.place_forget()
+        tg = d.get("target")
+        if tg is None:
+            return
+        src, secs = d["src"], self.rep["sections"]
+        if src[0] == "sec":
+            to = tg[0]
+            if to in (src[1], src[1] + 1):
+                return
+            sec = secs.pop(src[1])
+            to -= 1 if to > src[1] else 0
+            secs.insert(to, sec)
+            new = ("sec", to)
+        else:
+            sj, pos = tg[0]
+            si, ii = src[1], src[2]
+            if sj == si and pos in (ii, ii + 1):
+                return
+            it = secs[si]["items"].pop(ii)
+            if sj == si and pos > ii:
+                pos -= 1
+            secs[sj]["items"].insert(pos, it)
+            new = ("item", sj, pos)
+        self.touch()
+        self.refresh_tree()
+        self.select(new)
+
     # ---------- редактор: общие поля ----------
     def clear_editor(self, title):
         for w in self.scroll.body.winfo_children():
             w.destroy()
         self.thumbs = []
         self.slots = {}
+        self.block_frames = []
+        self.fmt.hide()
         self.ed_title.configure(text=title)
         body = self.scroll.body
         body.columnconfigure(1, weight=1)
@@ -451,12 +1010,16 @@ class ReportEditor(ttk.Frame):
         v.trace_add("write", changed)
         return e
 
-    def text(self, parent, d, key, height=4):
+    def text(self, parent, d, key, height=4, md=False):
         t = tk.Text(parent, height=height, wrap="word", font=(FONT, 10), relief="flat", undo=True,
                     highlightthickness=1, highlightbackground=BRT["line"], highlightcolor=BRT["blue"],
                     padx=6, pady=4, bg=BRT["card"])
         t.insert("1.0", d.get(key, ""))
         t.edit_modified(False)
+        t.edit_reset()                       # Ctrl+Z не должен стирать вставленный при открытии текст
+        if md:
+            self.fmt.attach(t)
+            t.live_md = LiveMD(t)
 
         def changed(_e=None):
             if t.edit_modified():
@@ -486,7 +1049,7 @@ class ReportEditor(ttk.Frame):
             self.touch()
         return ttk.Checkbutton(parent, text=text, variable=v, command=changed, style="Card.TCheckbutton")
 
-    def build_editor(self):
+    def build_editor(self, reset=True):
         s = self.sel
         if s[0] == "cover":
             self.edit_cover()
@@ -494,8 +1057,32 @@ class ReportEditor(ttk.Frame):
             self.edit_section(s[1])
         else:
             self.edit_item(s[1], s[2])
-        self.scroll.canvas.yview_moveto(0)
+        if reset:
+            self.scroll.canvas.yview_moveto(0)
         self.scroll.refresh()
+
+    def build_editor_keep_scroll(self, show=None):
+        """Перестроить правую часть, не сбрасывая прокрутку; show — блок, который надо показать."""
+        y = self.scroll.canvas.yview()[0]
+        self.build_editor(reset=False)
+        self.update_idletasks()
+        self.scroll._update()
+        self.scroll.canvas.yview_moveto(y)
+        if show is not None and 0 <= show < len(self.block_frames):
+            self.see_widget(self.block_frames[show])
+
+    def see_widget(self, w):
+        """Прокрутить правую часть так, чтобы виджет был виден целиком (или хотя бы его верх)."""
+        self.update_idletasks()
+        body, cv = self.scroll.body, self.scroll.canvas
+        total = max(1, body.winfo_height())
+        y0 = w.winfo_rooty() - body.winfo_rooty()
+        y1 = y0 + w.winfo_height()
+        top, view = cv.canvasy(0), cv.winfo_height()
+        if y1 > top + view:
+            cv.yview_moveto(max(0, min(y0, y1 - view + 16)) / total)
+        elif y0 < top:
+            cv.yview_moveto(max(0, y0 - 8) / total)
 
     # ---------- титульный лист ----------
     def edit_cover(self):
@@ -545,9 +1132,12 @@ class ReportEditor(ttk.Frame):
         self.row_label(b, 0, "Название:")
         self.entry(b, sec, "title", on_change=self.update_labels).grid(row=0, column=1, sticky="ew", pady=4)
         self.row_label(b, 1, "Итог:")
-        self.text(b, sec, "summary", height=3).grid(row=1, column=1, sticky="ew", pady=4)
-        ttk.Label(b, text="Необязательно: голубая плашка «Итог: …» под названием раздела", style="Muted.TLabel"
-                  ).grid(row=2, column=1, sticky="w")
+        self.text(b, sec, "summary", height=3, md=True).grid(row=1, column=1, sticky="ew", pady=4)
+        hrow = ttk.Frame(b, style="Card.TFrame")
+        hrow.grid(row=2, column=1, sticky="w")
+        ttk.Label(hrow, text="Необязательно: голубая плашка «Итог: …» под названием раздела. Оформление текста",
+                  style="Muted.TLabel").pack(side="left")
+        self.help_icon(hrow, [md_help]).pack(side="left", padx=(4, 0))
         self.check(b, sec, "new_page", "Начинать раздел с новой страницы").grid(row=3, column=1, sticky="w",
                                                                                 pady=(10, 0))
         ttk.Label(b, text="Подразделов в разделе: %d. Добавить — «+ Подраздел»." % len(sec["items"]),
@@ -577,17 +1167,21 @@ class ReportEditor(ttk.Frame):
         hf = ttk.Frame(b, style="Card.TFrame")
         hf.grid(row=2, column=0, columnspan=2, sticky="w", pady=(14, 4))
         ttk.Label(hf, text="Содержание", style="CardTitle.TLabel").pack(side="left")
-        self.help_icon(hf, HELP_CONTENT).pack(side="left", padx=(6, 0))
+        self.help_icon(hf, [content_help]).pack(side="left", padx=(6, 0))
         blocks = ttk.Frame(b, style="Card.TFrame")
         blocks.grid(row=3, column=0, columnspan=2, sticky="ew")
         blocks.columnconfigure(0, weight=1)
+        self.blocks_box = blocks
+        self.block_line = tk.Frame(blocks, bg=BRT["orange"], height=3)
         for k, blk in enumerate(it["blocks"]):
-            self.block_frame(blocks, it, k, blk).grid(row=k, column=0, sticky="ew", pady=(0, 8))
+            f = self.block_frame(blocks, it, k, blk)
+            f.grid(row=k, column=0, sticky="ew", pady=(0, 8))
+            self.block_frames.append(f)
         add = ttk.Frame(b, style="Card.TFrame")
         add.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Label(add, text="Добавить:", style="Card.TLabel").pack(side="left", padx=(0, 8))
         for kind, title in (("text", "Текст"), ("image", "Рисунок"), ("compare", "Сравнение"),
-                            ("note", "Плашка"), ("link", "Ссылка")):
+                            ("note", "Плашка")):
             ttk.Button(add, text=title, command=lambda k=kind: self.add_block(it, k)).pack(side="left", padx=(0, 6))
         ttk.Label(b, text="Скриншот: Ctrl+V — новый рисунок в этот подраздел (или в выбранное место под "
                           "картинку). Файлы картинок можно перетащить из проводника на место под картинку "
@@ -609,39 +1203,94 @@ class ReportEditor(ttk.Frame):
             blk["img"] = img
         it["blocks"].append(blk)
         self.touch()
-        self.build_editor()
-        self.scroll.after(50, lambda: self.scroll.canvas.yview_moveto(1.0))
+        self.build_editor_keep_scroll(show=len(it["blocks"]) - 1)
+        if kind in ("text", "note"):                   # сразу можно печатать
+            for w in self.block_frames[-1].winfo_children()[0].winfo_children():
+                if w.winfo_class() == "Text":
+                    w.focus_set()
+
+    # ---------- перетаскивание блоков за заголовок ----------
+    def block_press(self, k, e):
+        self.drag = {"where": "block", "src": k, "y": e.y_root, "on": False}
+
+    def block_motion(self, e):
+        d = self.drag
+        if not d or d["where"] != "block":
+            return
+        if not d["on"]:
+            if abs(e.y_root - d["y"]) < 6:
+                return
+            d["on"] = True
+            self.config(cursor="fleur")
+        frames = self.block_frames
+        n = len(frames)
+        for idx, f in enumerate(frames):
+            if e.y_root < f.winfo_rooty() + f.winfo_height() / 2:
+                n = idx
+                break
+        d["target"] = n
+        y = frames[n].winfo_y() - 5 if n < len(frames) else frames[-1].winfo_y() + frames[-1].winfo_height() + 2
+        self.block_line.place(in_=self.blocks_box, x=0, y=max(0, y), relwidth=1, height=3)
+        self.block_line.lift()
+        # у края области — подкрутить, чтобы можно было утащить далеко
+        cv = self.scroll.canvas
+        if e.y_root < cv.winfo_rooty() + 30:
+            cv.yview_scroll(-1, "units")
+        elif e.y_root > cv.winfo_rooty() + cv.winfo_height() - 30:
+            cv.yview_scroll(1, "units")
+
+    def block_release(self, it, e):
+        d, self.drag = self.drag, None
+        self.config(cursor="")
+        if not d or d["where"] != "block" or not d["on"]:
+            return
+        self.block_line.place_forget()
+        k, n = d["src"], d.get("target", d["src"])
+        if n in (k, k + 1):
+            return
+        blk = it["blocks"].pop(k)
+        n -= 1 if n > k else 0
+        it["blocks"].insert(n, blk)
+        self.touch()
+        self.build_editor_keep_scroll()
 
     def block_frame(self, parent, it, k, blk):
         f = tk.Frame(parent, bg="#F7FAFD", highlightthickness=1, highlightbackground=BRT["line"])
         inner = tk.Frame(f, bg="#F7FAFD")
         inner.pack(fill="both", expand=True, padx=10, pady=8)
         inner.columnconfigure(1, weight=1)
-        head = tk.Frame(inner, bg="#F7FAFD")
+        head = tk.Frame(inner, bg="#F7FAFD", cursor="fleur")
         head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        tk.Label(head, text=BLOCK_NAMES.get(blk["type"], blk["type"]), bg="#F7FAFD", fg=BRT["blue_dark"],
-                 font=(FONT, 9, "bold")).pack(side="left")
+        grip = tk.Label(head, text="⋮⋮", bg="#F7FAFD", fg=BRT["muted"], font=(FONT, 10, "bold"), cursor="fleur")
+        grip.pack(side="left", padx=(0, 6))
+        name = tk.Label(head, text=BLOCK_NAMES.get(blk["type"], blk["type"]), bg="#F7FAFD", fg=BRT["blue_dark"],
+                        font=(FONT, 9, "bold"), cursor="fleur")
+        name.pack(side="left")
+        if blk["type"] in ("text", "note"):
+            self.help_icon(head, [md_help], bg="#F7FAFD").pack(side="left", padx=(6, 0))
+        for w in (head, grip, name):                  # тащить блок можно за всю строку заголовка
+            w.bind("<ButtonPress-1>", lambda e: self.block_press(k, e))
+            w.bind("<B1-Motion>", self.block_motion)
+            w.bind("<ButtonRelease-1>", lambda e: self.block_release(it, e))
 
         def move(d):
             j = k + d
             if 0 <= j < len(it["blocks"]):
                 it["blocks"][k], it["blocks"][j] = it["blocks"][j], it["blocks"][k]
                 self.touch()
-                self.build_editor()
+                self.build_editor_keep_scroll(show=j)
 
         def remove():
             del it["blocks"][k]
             self.touch()
-            self.build_editor()
+            self.build_editor_keep_scroll()
         ttk.Button(head, text="✕", width=3, command=remove).pack(side="right")
         ttk.Button(head, text="↓", width=3, command=lambda: move(1)).pack(side="right", padx=4)
         ttk.Button(head, text="↑", width=3, command=lambda: move(-1)).pack(side="right")
 
         t = blk["type"]
         if t == "text":
-            self.text(inner, blk, "text", height=5).grid(row=1, column=0, columnspan=2, sticky="ew")
-            tk.Label(inner, text="Каждая строка — отдельный абзац. **так** — жирный.", bg="#F7FAFD",
-                     fg=BRT["muted"], font=(FONT, 8)).grid(row=2, column=0, columnspan=2, sticky="w")
+            self.text(inner, blk, "text", height=5, md=True).grid(row=1, column=0, columnspan=2, sticky="ew")
         elif t == "image":
             self.image_slot(inner, blk, "img").grid(row=1, column=0, rowspan=3, sticky="nw", padx=(0, 12))
             side = tk.Frame(inner, bg="#F7FAFD")
@@ -650,7 +1299,16 @@ class ReportEditor(ttk.Frame):
             tk.Label(side, text="Подпись (после «Рисунок N —»):", bg="#F7FAFD").grid(row=0, column=0, sticky="w")
             self.entry(side, blk, "caption").grid(row=1, column=0, sticky="ew", pady=(2, 8))
             tk.Label(side, text="Размер в документе:", bg="#F7FAFD").grid(row=2, column=0, sticky="w")
-            self.combo(side, blk, "size", SIZE_KEYS, SIZE_NAMES).grid(row=3, column=0, sticky="w", pady=2)
+            srow = tk.Frame(side, bg="#F7FAFD")
+            srow.grid(row=3, column=0, sticky="w", pady=2)
+            data = self.images.get(blk.get("img")) if blk.get("img") else None
+            info = tk.Label(side, text=size_text(data, blk.get("size", "auto")), bg="#F7FAFD", fg=BRT["muted"],
+                            font=(FONT, 8), justify="left", anchor="w")
+            self.combo(srow, blk, "size", SIZE_KEYS, SIZE_NAMES,
+                       on_change=lambda: info.configure(text=size_text(data, blk.get("size", "auto")))
+                       ).pack(side="left")
+            self.help_icon(srow, [size_legend], bg="#F7FAFD").pack(side="left", padx=(6, 0))
+            info.grid(row=4, column=0, sticky="w", pady=(2, 0))
         elif t == "compare":
             tk.Label(inner, text="Подзаголовок строки:", bg="#F7FAFD").grid(row=1, column=0, sticky="w")
             self.entry(inner, blk, "label").grid(row=1, column=1, sticky="ew", pady=2)
@@ -689,12 +1347,7 @@ class ReportEditor(ttk.Frame):
                 self.touch()
             v.trace_add("write", label_changed)
             ttk.Entry(row, textvariable=v, width=16).pack(side="left", padx=6)
-            self.text(inner, blk, "text", height=3).grid(row=2, column=0, columnspan=2, sticky="ew")
-        elif t == "link":
-            tk.Label(inner, text="Текст:", bg="#F7FAFD").grid(row=1, column=0, sticky="w", padx=(0, 8))
-            self.entry(inner, blk, "text").grid(row=1, column=1, sticky="ew", pady=2)
-            tk.Label(inner, text="Адрес:", bg="#F7FAFD").grid(row=2, column=0, sticky="w", padx=(0, 8))
-            self.entry(inner, blk, "url").grid(row=2, column=1, sticky="ew", pady=2)
+            self.text(inner, blk, "text", height=3, md=True).grid(row=2, column=0, columnspan=2, sticky="ew")
         return f
 
     # ---------- картинки ----------
@@ -757,11 +1410,6 @@ class ReportEditor(ttk.Frame):
             ttk.Button(btns, text="Убрать", command=clear).pack(side="left")
         self.slots[lbl] = set_img
         return box
-
-    def build_editor_keep_scroll(self):
-        y = self.scroll.canvas.yview()[0]
-        self.build_editor()
-        self.scroll.after(30, lambda: self.scroll.canvas.yview_moveto(y))
 
     def clipboard_image(self):
         """Картинка из буфера обмена: скриншот (PIL.Image) или путь к скопированному файлу."""
@@ -834,8 +1482,9 @@ class ReportEditor(ttk.Frame):
             self.rep["sections"][self.sel[1]]["items"][self.sel[2]]["blocks"].append(
                 dict(report.new_block("image"), img=name))
         self.touch()
-        self.build_editor()
-        self.scroll.after(50, lambda: self.scroll.canvas.yview_moveto(1.0))
+        self.build_editor_keep_scroll(show=len(self.block_frames))
+        if self.block_frames:
+            self.see_widget(self.block_frames[-1])
 
     # ---------- сборка Word / PDF ----------
     def build(self):

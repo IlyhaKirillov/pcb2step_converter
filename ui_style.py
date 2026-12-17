@@ -102,7 +102,10 @@ def apply_style(root, asset):
     s.configure("TCombobox", fieldbackground=c["card"], background=c["card"], arrowcolor=c["blue_dark"],
                 bordercolor=c["line"], lightcolor=c["card"], darkcolor=c["card"], padding=(6, 3))
     s.map("TCombobox", fieldbackground=[("readonly", c["card"])], selectbackground=[("readonly", c["card"])],
-          selectforeground=[("readonly", c["text"])], bordercolor=[("focus", c["blue"])])
+          selectforeground=[("readonly", c["text"])], bordercolor=[("focus", c["blue"])],
+          # в clam у списка в фокусе текст белый (под выделение) — на белом поле его не видно
+          foreground=[("readonly", c["text"])])
+    layout_keys(root)
 
     # галочки: сглаженные картинки (зелёная галочка в скруглённом квадрате) вместо квадрата clam
     if "check_on" in IMAGES:
@@ -155,6 +158,26 @@ def apply_style(root, asset):
 
 
 _SWATCHES = {}
+
+
+# Ctrl+C / V / X / A / Z / Y по коду клавиши: стандартные привязки Tk ищут латинскую букву и на русской
+# раскладке не срабатывают (Ctrl+V приходит как Ctrl+«м»). keycode — это клавиша, раскладка не важна.
+LAYOUT_KEYS = {67: "<<Copy>>", 86: "<<Paste>>", 88: "<<Cut>>", 65: "<<SelectAll>>", 90: "<<Undo>>", 89: "<<Redo>>"}
+
+
+def layout_keys(root):
+    def on_key(e):
+        ev = LAYOUT_KEYS.get(e.keycode)
+        # латинская буква — стандартная привязка Tk уже сработала; Alt+Ctrl — это AltGr, не трогаем
+        if ev is None or (len(e.keysym) == 1 and e.keysym.isascii()) or e.state & 0x20000:
+            return None
+        if ev == "<<SelectAll>>" and e.widget.winfo_class() == "Text":
+            e.widget.tag_add("sel", "1.0", "end-1c")
+        else:
+            e.widget.event_generate(ev)
+        return "break"
+    for cls in ("Entry", "TEntry", "Text", "TCombobox", "Spinbox", "TSpinbox"):
+        root.bind_class(cls, "<Control-KeyPress>", on_key, add="+")
 
 
 def swatch(rgb):

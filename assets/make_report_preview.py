@@ -38,14 +38,14 @@ def main():
     rep["cover"]["title"] = "Пример"
     rep["options"] = {"summary": False, "checklist": False, "recheck": False}
     blocks = [
-        {"type": "text", "text": "Обычный текст. Каждая строка — абзац, **так** — жирный."},
+        {"type": "text", "text": "Обычный текст: **жирный**, *курсив*, <u>подчёркнутый</u>, `R12` и "
+                                 "[ссылка](https://example.com).\n- пункт списка\n- ещё пункт"},
         {"type": "image", "img": imgs.add(shot), "caption": "подпись под рисунком", "size": "m"},
         {"type": "compare", "img_a": imgs.add(board(260, 130, 3)), "img_b": imgs.add(board(260, 130, 14)),
          "label": "Подзаголовок строки", "head_a": "Как сделано", "head_b": "Как должно быть"},
     ]
     for kind in R.NOTES:
         blocks.append({"type": "note", "kind": kind, "label": R.NOTES[kind][0], "text": "текст плашки"})
-    blocks.append({"type": "link", "text": "Текст ссылки (откроется в браузере)", "url": "example.com"})
     rep["sections"] = [{"title": "Название раздела", "summary": "", "new_page": False,
                         "items": [{"title": "Название подраздела", "category": "important", "blocks": blocks}]}]
     docx, pdf = os.path.join(tmp, "p.docx"), os.path.join(tmp, "p.pdf")
@@ -63,18 +63,21 @@ def main():
         r = page.search_for(text)
         return r[0].y0 * zoom if r else None
 
-    # подписи слева на поле: какой блок где
+    # верх рисунка (метка «Рисунок» — к его верхнему краю, а не к подписи под ним)
+    text_y = y_of("Обычный текст")
+    pics = sorted(i["bbox"][1] * zoom for i in page.get_image_info() if i["bbox"][1] * zoom > text_y)
+    # подписи слева на поле: какой блок где (ключ — текст на странице или готовая высота)
     marks = [("Раздел", "Название раздела"), ("Подраздел", "Название подраздела"), ("Текст", "Обычный текст"),
-             ("Рисунок", "Рисунок 1"), ("Сравнение", "Как сделано"), ("Плашки", "Итог:"), ("Ссылка", "Текст ссылки")]
+             ("Рисунок", pics[0] if pics else "Рисунок 1"), ("Сравнение", "Как сделано"), ("Плашки", "Итог:")]
     top = y_of("Название раздела") - 6
-    bottom = y_of("Текст ссылки") + 40
+    bottom = y_of("Критично:") + 34 * zoom
     margin = 150
     out = Image.new("RGB", (im.width + margin - int(40 * zoom), int(bottom - top)), "white")
     out.paste(im.crop((int(40 * zoom), int(top), im.width - int(40 * zoom), int(bottom))), (margin, 0))
     d = ImageDraw.Draw(out)
     f = ImageFont.truetype("segoeuib.ttf", 17)
     for label, key in marks:
-        y = y_of(key)
+        y = key if isinstance(key, float) else y_of(key)
         if y is None:
             continue
         y -= top
