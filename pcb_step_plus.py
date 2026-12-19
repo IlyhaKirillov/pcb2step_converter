@@ -58,6 +58,13 @@ DEFAULTS = {
     "bom_kits": 1,                  # BOM: сколько комплектов (плат) заказывать
     "bom_reserve_pct": 10,          # BOM: запас на пассивку (R, C, L, FB), % от количества
     "bom_reserve_min": 2,           # BOM: ... но не меньше стольких штук
+    "proto_tech": "lut",            # Prototype: "lut", "film" (фоторезист плёночный), "positive"
+    "proto_sides": "auto",          # Prototype: "auto", "top", "bottom", "both"
+    "proto_mask": False,            # Prototype (фоторезист): страница паяльной маски
+    "proto_scale": 1.0,             # Prototype: масштаб шаблона (1.0 = 1:1)
+    "proto_flip": False,            # Prototype: шаблон кладут тонером вверх — зеркалирование наоборот
+    "proto_drill": True,            # Prototype: точки центров отверстий
+    "proto_copies": 1,              # Prototype: копий каждого шаблона
 }
 
 
@@ -629,6 +636,69 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
                 results[i]["purchase"] = path
         except PermissionError:
             log("ВНИМАНИЕ: %s открыт в Excel — лист закупки не записан" % path)
+    return results
+
+
+def proto_path(project, board, out, tech):
+    """PDF шаблонов: <out или папка проекта\\Production>\\<плата>_Prototype\\<плата>_<технология>.pdf."""
+    base = out or os.path.join(os.path.dirname(os.path.abspath(project)), "Production")
+    suffix = {"lut": "LUT", "film": "photoresist-neg", "positive": "photoresist-pos"}[tech]
+    return os.path.join(base, board + "_Prototype", "%s_%s.pdf" % (board, suffix))
+
+
+def proto_opt(opt):
+    """Настройки шаблонов для proto_pdf из общих настроек."""
+    return {"tech": opt.get("proto_tech", "lut"), "sides": opt.get("proto_sides", "auto"),
+            "mask": bool(opt.get("proto_mask")), "scale": float(opt.get("proto_scale", 1.0)),
+            "flip": bool(opt.get("proto_flip")), "drill_marks": bool(opt.get("proto_drill", True)),
+            "copies": int(opt.get("proto_copies", 1))}
+
+
+def run_proto_batch(jobs, out, opt, log, status=lambda i, state, info=None: None):
+    """Раздел Gerber -> Prototype: для каждой платы Altium выгружает Gerber и сверловку во временную
+    папку, из них — PDF шаблонов для ЛУТ или фоторезиста (proto_pdf). status: "altium", "build",
+    "done", "error". Результат платы — итог proto_pdf.build ({"pdf", "pages", "sides", ...})."""
+    import proto_pdf
+    x2 = _altium_exe(opt)
+    popt = proto_opt(opt)
+    results = [None] * len(jobs)
+    for i, (project, pcb) in enumerate(jobs):
+        board = board_name(pcb)
+        blog = (lambda b: (lambda m: log("[%s] %s" % (b, m))))(board)
+        if altium_export.CANCEL.is_set():
+            _stopped(results, i, status)
+            continue
+        if i > 0 and not _wait_altium_closed():
+            results[i] = {"error": "Altium не закрылся после предыдущей платы — выгрузка пропущена"}
+            status(i, "error", results[i]["error"])
+            continue
+        status(i, "altium")
+        work = tempfile.mkdtemp(prefix="pcb_step_plus_proto_")
+        try:
+            stack = altium_export.pcb_stack(pcb)
+            codes = altium_export.prod_plot_codes(stack)
+            blog("Выгрузка Gerber и сверловки из Altium (окно Altium откроется и закроется само)")
+            src = altium_export.run_production(x2, project, pcb, work, codes,
+                                               timeout=opt["altium_timeout_s"], log=blog)
+            status(i, "build")
+            dest = proto_path(project, board, out, popt["tech"])
+            results[i] = proto_pdf.build(src, dest, board, popt, blog)
+            blog("Готово: " + dest)
+            for w in results[i]["warnings"]:
+                blog("ВНИМАНИЕ: " + w)
+            status(i, "done", results[i])
+        except PermissionError:
+            results[i] = {"error": "PDF открыт в другой программе — закройте его и выгрузите заново."}
+            status(i, "error", results[i]["error"])
+        except Exception as e:
+            if altium_export.CANCEL.is_set():
+                _stopped(results, i, status)
+                continue
+            blog(traceback.format_exc())
+            results[i] = {"error": str(e)}
+            status(i, "error", str(e))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     return results
 
 
