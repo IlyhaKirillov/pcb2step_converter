@@ -45,7 +45,8 @@ def apply_style(root, asset):
     c = BRT
     for name in ("help", "header_stripes", "check_off", "check_hover", "check_on", "check_on_hover",
                  "check_disabled", "check_disabled_on", "copper_none", "copper_open", "copper_all",
-                 "report_preview"):
+                 "report_preview", "proto_lut", "proto_film", "proto_positive", "proto_top", "proto_bottom",
+                 "proto_both", "proto_cu", "proto_mask", "proto_ruler", "proto_drill", "proto_marks", "proto_flip_off", "proto_flip_on"):
         try:
             IMAGES[name] = tk.PhotoImage(master=root, file=asset(name + ".png"))
         except tk.TclError:
@@ -265,18 +266,33 @@ class ScrollArea(tk.Frame):
 
 class NavBar(tk.Frame):
     """Левая панель с разделами программы (тёмно-синяя, как шапка). Выбранный пункт — светлее и с
-    оранжевой полосой слева. on_select(ключ) вызывается при щелчке по другому пункту."""
+    оранжевой полосой слева. on_select(ключ) вызывается при щелчке по другому пункту.
+    У раздела могут быть подпункты (add_sub): у раздела справа стрелка ▸/▾, подпункты выдвигаются
+    под ним. on_toggle(ключ, раскрыт) — чтобы запомнить, какие разделы раскрыты."""
     BG = "#124E80"           # чуть темнее синего шапки, чтобы панель отделялась
     ACTIVE = "#1B6FB0"
     HOVER = "#165E98"
 
-    def __init__(self, parent, on_select, width=176):
+    def __init__(self, parent, on_select, width=176, on_toggle=None):
         super().__init__(parent, bg=self.BG, width=width)
         self.pack_propagate(False)
         self.on_select = on_select
+        self.on_toggle = on_toggle
         self.items = {}
+        self.rows = {}           # ключ -> строка (Frame)
+        self.subs = {}           # раздел -> [подпункты]
+        self.parent_of = {}      # подпункт -> раздел
+        self.arrows = {}         # раздел -> стрелка (Label)
+        self.expanded = {}
+        self.last = None         # последний добавленный раздел — к нему идут add_sub
         self.current = None
         tk.Frame(self, height=14, bg=self.BG).pack(fill="x")
+
+    def _bind(self, key, parts):
+        for w in parts:
+            w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))
+            w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
+            w.bind("<Leave>", lambda e, k=key: self._paint(k))
 
     def add(self, key, title, subtitle):
         row = tk.Frame(self, bg=self.BG, cursor="hand2")
@@ -284,22 +300,22 @@ class NavBar(tk.Frame):
         bar = tk.Frame(row, width=4, bg=self.BG)
         bar.pack(side="left", fill="y")
         txt = tk.Frame(row, bg=self.BG)
-        txt.pack(side="left", fill="x", padx=(14, 8), pady=9)
+        txt.pack(side="left", fill="x", expand=True, padx=(14, 0), pady=9)
         t = tk.Label(txt, text=title, bg=self.BG, fg="white", font=(FONT, 11, "bold"), anchor="w")
         t.pack(fill="x")
         s = tk.Label(txt, text=subtitle, bg=self.BG, fg="#B9D3EA", font=(FONT, 8), anchor="w")
         s.pack(fill="x")
         parts = (row, txt, t, s)
         self.items[key] = (parts, bar)
-        for w in parts:
-            w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))
-            w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
-            w.bind("<Leave>", lambda e, k=key: self._paint(k))
+        self.rows[key] = row
+        self.last = key
+        self._bind(key, parts)
 
     def add_sub(self, key, title, subtitle):
-        """Подпункт под предыдущим разделом: с отступом и мельче — видно, что он внутри раздела."""
+        """Подпункт под последним разделом: с отступом и мельче — видно, что он внутри раздела.
+        По умолчанию скрыт: раскрывается стрелкой у раздела (expand)."""
+        parent = self.last
         row = tk.Frame(self, bg=self.BG, cursor="hand2")
-        row.pack(fill="x", pady=(0, 1))
         bar = tk.Frame(row, width=4, bg=self.BG)
         bar.pack(side="left", fill="y")
         txt = tk.Frame(row, bg=self.BG)
@@ -310,10 +326,46 @@ class NavBar(tk.Frame):
         s.pack(fill="x", padx=(16, 0))
         parts = (row, txt, t, s)
         self.items[key] = (parts, bar)
-        for w in parts:
-            w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))
-            w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
-            w.bind("<Leave>", lambda e, k=key: self._paint(k))
+        self.rows[key] = row
+        self.parent_of[key] = parent
+        self._bind(key, parts)
+        if parent not in self.subs:
+            self.subs[parent] = []
+            self.expanded[parent] = False
+            # стрелка справа у раздела: щелчок по ней раскрывает, а не выбирает раздел
+            prow = self.rows[parent]
+            arrow = tk.Label(prow, text="▸", bg=self.BG, fg="#B9D3EA", font=(FONT, 12), cursor="hand2",
+                             padx=10)
+            arrow.pack(side="right", fill="y")
+            arrow.bind("<Button-1>", lambda e, k=parent: self.toggle(k) or "break")
+            arrow.bind("<Enter>", lambda e, a=arrow: a.configure(fg="white"))
+            arrow.bind("<Leave>", lambda e, a=arrow: a.configure(fg="#B9D3EA"))
+            self.arrows[parent] = arrow
+            parts_p, bar_p = self.items[parent]
+            self.items[parent] = (parts_p + (arrow,), bar_p)
+        self.subs[parent].append(key)
+
+    def expand(self, key, on=True, notify=False):
+        """Показать или спрятать подпункты раздела key."""
+        if key not in self.subs or self.expanded[key] == on:
+            return
+        # подпункт открыт — раздел не сворачивается (иначе выбранный пункт пропадёт из меню)
+        if not on and self.current in self.subs[key]:
+            return
+        self.expanded[key] = on
+        self.arrows[key].configure(text="▾" if on else "▸")
+        prev = self.rows[key]
+        for k in self.subs[key]:
+            if on:
+                self.rows[k].pack(fill="x", pady=(0, 1), after=prev)
+                prev = self.rows[k]
+            else:
+                self.rows[k].pack_forget()
+        if notify and self.on_toggle:
+            self.on_toggle(key, on)
+
+    def toggle(self, key):
+        self.expand(key, not self.expanded.get(key), notify=True)
 
     def _paint(self, key, hover=False):
         parts, bar = self.items[key]
@@ -326,6 +378,8 @@ class NavBar(tk.Frame):
     def select(self, key, notify=False):
         if key == self.current:
             return
+        if key in self.parent_of:                # подпункт выбран (в том числе из last.json) — раскрыть раздел
+            self.expand(self.parent_of[key], True, notify=True)
         self.current = key
         for k in self.items:
             self._paint(k)

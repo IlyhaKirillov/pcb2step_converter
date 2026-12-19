@@ -13,6 +13,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 import tkinter as tk
@@ -22,12 +23,13 @@ from tkinter import font as tkfont
 import altium_export
 import nx_export
 import pcb_step_plus as core
+import proto_view
 import report_ui
 import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -166,6 +168,79 @@ HELP = {
               "Для этого нужно указать библиотеку 3D-моделей.\n\n"
               "Снимите галочку, если нужны модели компонентов такими, какие используются в проекте, "
               "без обновления. Тогда библиотеку можно не указывать.",
+    "proto_tech": [
+        "Как будет перенесён рисунок на медь. От этого зависит, что на шаблоне чёрное.",
+        ("proto_lut", "ЛУТ (утюг, тонер)\n"
+                      "Печать лазерным принтером на глянцевой бумаге, перенос тонера утюгом или ламинатором. "
+                      "Тонер защищает медь от травления, поэтому медь чёрная на белом."),
+        ("proto_film", "Фоторезист плёночный (негативный)\n"
+                       "Плёнка на плате, сверху фотошаблон на прозрачной плёнке. Засвеченный ультрафиолетом "
+                       "резист остаётся, поэтому медь прозрачная (белая), а то, что стравится, — чёрное."),
+        ("proto_positive", "Фоторезист позитивный\n"
+                           "Аэрозоль (например, Positiv 20) или заводские засвеченные платы. Засвеченный резист "
+                           "смывается, поэтому медь снова чёрная на белом, как у ЛУТ."),
+        "Зеркалирование. Напечатанная сторона кладётся к меди, поэтому верхний слой печатается "
+        "зеркально, нижний — НЕЗЕРКАЛЬНО. Для фоторезиста это можно поменять — пункт «Плёнка на плате».",
+    ],
+    "proto_sides": [
+        "Какие слои меди положить в PDF. «Авто» смотрит, на каких слоях Top Layer и Bottom Layer есть "
+        "рисунок: двухсторонняя плата — оба шаблона на одном листе рядом.",
+        ("proto_top", "Верхний\nТолько Top Layer. Печатается зеркально: тонер ложится к меди, и рисунок "
+                      "на плате получается таким, как в Altium сверху."),
+        ("proto_bottom", "Нижний\nТолько Bottom Layer, НЕЗЕРКАЛЬНО. Так обычно делают односторонние платы "
+                         "под выводные компоненты: детали сверху, медь снизу."),
+        ("proto_both", "Оба\nДвухсторонняя плата: верх зеркально, низ НЕЗЕРКАЛЬНО. Совмещайте листы "
+                       "по крестикам в углах (их можно проколоть иглой и вставить штифты)."),
+        "Ручной выбор нужен, если «Авто» ошибся: например, на нижнем слое только надпись, а плата "
+        "односторонняя.",
+    ],
+    "proto_mask": [
+        "Только для фоторезиста. Шаблон для фотоотверждаемой паяльной маски (краска, которая твердеет "
+        "под ультрафиолетом) — на отдельном листе после меди, для каждой стороны свой.",
+        ("proto_cu", "Медь\nТот же участок платы: шаблон меди."),
+        ("proto_mask", "Маска\nЧёрное — где маски не будет: площадки, отверстия, открытая медь (то, что в "
+                       "Altium на слоях Top/Bottom Solder). Под чёрным краска не засветится и смоется. Белое "
+                       "— маска останется."),
+        "Шаблон маски зеркалится так же, как медь той же стороны. Совмещайте его с платой по площадкам "
+        "и крестикам.",
+    ],
+    "proto_flip": [
+        "Только для фоторезиста. Какой стороной вы положите прозрачную плёнку с напечатанным шаблоном на "
+        "плату, когда будете засвечивать. От этого зависит, печатать шаблон зеркально или нет.",
+        ("proto_flip_off", "Галочки нет — печатью к плате (обычно)\n"
+                           "Тонер прижат прямо к резисту, свет не подтекает под края дорожек — рисунок "
+                           "самый чёткий. Верх печатается зеркально, низ — НЕЗЕРКАЛЬНО."),
+        ("proto_flip_on", "Галочка — печатью вверх, к лампе\n"
+                          "Плёнка перевёрнута, поэтому и зеркалирование наоборот: верх НЕЗЕРКАЛЬНО, низ — "
+                          "зеркально. Края чуть менее чёткие (между тонером и платой — толщина плёнки)."),
+        "Как проверить: положите плёнку на плату так, как будете засвечивать, и посмотрите на эту "
+        "сторону платы — надписи в меди должны читаться нормально, не задом наперёд. Для ЛУТ пункт "
+        "недоступен: там тонер всегда переносится прямо на медь.",
+    ],
+    "proto_scale": [
+        "По умолчанию 1:1 — шаблон в натуральную величину, поле заблокировано. Свой масштаб нужен "
+        "редко: если принтер стабильно печатает чуть мельче или крупнее (например, 100,5 %), или для "
+        "пробной печати крупнее, чтобы рассмотреть мелкие места.",
+        ("proto_ruler", "Контрольная линейка\nВнизу каждого листа — отрезок ровно 50 мм (он не "
+                        "масштабируется). Приложите линейку: если не 50 мм, в окне печати включен «По "
+                        "размеру страницы» — нужен «Фактический размер» / 100 %."),
+    ],
+    "proto_print": [
+        "Что ещё есть на шаблоне.",
+        ("proto_drill", "Точки центров отверстий\nМаленькая точка без тонера (на негативе — тёмная) в "
+                        "центре каждой площадки с отверстием. После травления в меди остаётся ямка, и "
+                        "сверло не уходит в сторону. Для сверловки на станке можно выключить."),
+        ("proto_marks", "Метки совмещения\nКрестики в четырёх углах вне платы. По ним совмещаются "
+                        "верх с низом и маска с медью. Над шаблоном подпись: плата, сторона, медь или "
+                        "маска, ЗЕРКАЛЬНО или НЕЗЕРКАЛЬНО."),
+        "Копий — сколько раз повторить каждый шаблон (если перенос не удался, не нужно печатать "
+        "заново). Не влезают на лист — переходят на следующий. Плата не влезает на A4 — лист "
+        "поворачивается, затем A3.",
+    ],
+    "proto_view": "Листы готового PDF выбранной платы — то, что уйдёт на принтер. Стрелки листают "
+                  "листы, «Открыть PDF» открывает файл для печати.\n\n"
+                  "Печатайте с масштабом 100 % («Фактический размер»), без «По размеру страницы». "
+                  "Проверьте линейкой контрольный отрезок 50 мм внизу листа.",
     "assembly": "Помощник ручной пайки: один HTML-файл, открывается в любом браузере без интернета.\n\n"
                 "В нём плата сверху и снизу (2D и 3D, можно крутить) и вкладки: BOM — все позиции таблицей "
                 "со ссылками, Guide — текущая позиция крупно, Parts — все компоненты по одному. Позиция одна "
@@ -319,6 +394,27 @@ class Tooltip:
             self.tip = None
 
 
+PROTO_TECHS = {"lut": "ЛУТ (утюг, тонер)", "film": "Фоторезист плёночный (негативный)",
+               "positive": "Фоторезист позитивный (аэрозоль)"}
+PROTO_SIDES = {"auto": "Авто (по рисунку меди)", "top": "Верхний", "bottom": "Нижний",
+               "both": "Оба (двухсторонняя)"}
+
+
+def proto_pngs(info, job):
+    """Картинки листов PDF для панели «Шаблоны» — во временной папке (в папку пользователя не кладём)."""
+    import hashlib
+    import proto_pdf
+    folder = os.path.join(tempfile.gettempdir(), "pcb_step_plus_proto")
+    os.makedirs(folder, exist_ok=True)
+    tag = hashlib.md5(os.path.normcase(info["pdf"]).encode("utf-8")).hexdigest()[:10]
+    out = []
+    for n, pg in enumerate(info["pages"], 1):
+        p = os.path.join(folder, "%s_%d.png" % (tag, n))
+        proto_pdf.render(pg, 5.0).save(p)
+        out.append(p)
+    return out
+
+
 def help_icon(parent, text, size=15, bg=None):
     """Маленький голубой кружок «?» с подсказкой (сглаженная картинка из assets)."""
     bg = bg or BRT["card"]
@@ -421,12 +517,16 @@ class App(tk.Tk):
         # слева — разделы программы; список плат и стек общие, меняются настройки и кнопка
         main = tk.Frame(self, bg=BRT["bg"])
         main.pack(fill="both", expand=True)
-        self.nav = ui_style.NavBar(main, self.set_mode)
+        self.nav = ui_style.NavBar(main, self.set_mode, on_toggle=self.on_nav_toggle)
         self.nav.pack(side="left", fill="y")
+        # подпункты спрятаны под стрелкой у раздела; какие разделы раскрыты — в last.json
         self.nav.add("step", "PCB → STEP", "3D-модель для CAD")
         self.nav.add_sub("prt", "STEP → PRT", "перевод в NX")
         self.nav.add("gerber", "Gerber", "файлы для производства")
+        self.nav.add_sub("proto", "Prototype", "ЛУТ, фоторезист")
         self.nav.add("assembly", "Assembly", "помощник пайки")
+        for k in last.get("nav_open", []):
+            self.nav.expand(k, True)
         self.nav.add("report", "Отчёты", "ревью и отчёты в Word")
         body = ttk.Frame(main, padding=(16, 14, 16, 12))
         body.pack(side="left", fill="both", expand=True)
@@ -514,6 +614,13 @@ class App(tk.Tk):
                                          on_folder=lambda: self.open_selected(self.open_html_folder))
         self.asm_view.pack(fill="both", expand=True)
         self.c_asm.grid_remove()
+        # в разделе Prototype на том же месте — листы готового PDF
+        self.c_proto, ipv = ui_style.card(right, "Шаблоны", HELP["proto_view"], help_icon)
+        self.c_proto.grid(row=0, column=0, sticky="nsew")
+        self.proto_view = proto_view.ProtoPreview(ipv)
+        self.proto_view.pack(fill="both", expand=True)
+        self.c_proto.grid_remove()
+        self.proto_res = last.get("proto_res", {})   # ключ платы -> {"pdf", "png", "info"}
         self.asm_cache = {}                  # путь HTML -> (время изменения, сводка assembly.read_summary)
 
         # ---- раздел STEP → PRT: список файлов STEP ----
@@ -756,6 +863,59 @@ class App(tk.Tk):
         # библиотека 3D-моделей и цвет платы нужны и для сборки
         self.asm_rows += [w for w in self.step_rows if 4 <= int(w.grid_info()["row"]) <= 6]
 
+        # ---- настройки раздела Gerber → Prototype (строки 30–35) ----
+        label_with_help(frm, 30, "Технология:", HELP["proto_tech"], pad)
+        self.v_ptech = tk.StringVar(value=PROTO_TECHS.get(last.get("proto_tech", self.opt.get("proto_tech")),
+                                                          PROTO_TECHS["lut"]))
+        cb_tech = ttk.Combobox(frm, textvariable=self.v_ptech, state="readonly", width=34,
+                               values=list(PROTO_TECHS.values()))
+        cb_tech.grid(row=30, column=1, columnspan=2, sticky="w", **pad)
+        cb_tech.bind("<<ComboboxSelected>>", lambda e: self.update_proto_state())
+        label_with_help(frm, 31, "Слои меди:", HELP["proto_sides"], pad)
+        self.v_psides = tk.StringVar(value=PROTO_SIDES.get(last.get("proto_sides", "auto"), PROTO_SIDES["auto"]))
+        ttk.Combobox(frm, textvariable=self.v_psides, state="readonly", width=34,
+                     values=list(PROTO_SIDES.values())).grid(row=31, column=1, columnspan=2, sticky="w", **pad)
+        label_with_help(frm, 32, "Паяльная маска:", HELP["proto_mask"], pad)
+        mrow = ttk.Frame(frm, style="Card.TFrame")
+        mrow.grid(row=32, column=1, columnspan=2, sticky="w", **pad)
+        self.v_pmask = tk.BooleanVar(value=bool(last.get("proto_mask", False)))
+        self.cb_pmask = ttk.Checkbutton(mrow, text="Лист шаблона маски", variable=self.v_pmask,
+                                        style="Card.TCheckbutton")
+        self.cb_pmask.pack(side="left")
+        self.lbl_pmask = ttk.Label(mrow, text="только для фоторезиста", style="Muted.TLabel")
+        self.lbl_pmask.pack(side="left", padx=8)
+        label_with_help(frm, 33, "Масштаб:", HELP["proto_scale"], pad)
+        srow = ttk.Frame(frm, style="Card.TFrame")
+        srow.grid(row=33, column=1, columnspan=2, sticky="w", **pad)
+        self.v_pscale = tk.StringVar(value=last.get("proto_scale_text", "100"))
+        self.ent_pscale = ttk.Entry(srow, textvariable=self.v_pscale, width=8)
+        self.ent_pscale.pack(side="left")
+        ttk.Label(srow, text="%", style="Card.TLabel").pack(side="left", padx=(4, 14))
+        self.v_pscale_on = tk.BooleanVar(value=bool(last.get("proto_scale_on", False)))
+        ttk.Checkbutton(srow, text="Свой масштаб", variable=self.v_pscale_on, command=self.update_proto_state,
+                        style="Card.TCheckbutton").pack(side="left")
+        label_with_help(frm, 34, "На шаблоне:", HELP["proto_print"], pad)
+        prow = ttk.Frame(frm, style="Card.TFrame")
+        prow.grid(row=34, column=1, columnspan=2, sticky="w", **pad)
+        self.v_pdrill = tk.BooleanVar(value=bool(last.get("proto_drill", True)))
+        ttk.Checkbutton(prow, text="Центры отверстий", variable=self.v_pdrill,
+                        style="Card.TCheckbutton").pack(side="left", padx=(0, 14))
+        ttk.Label(prow, text="Копий:", style="Card.TLabel").pack(side="left")
+        self.v_pcopies = tk.StringVar(value=str(last.get("proto_copies", 1)))
+        ttk.Spinbox(prow, from_=1, to=6, width=4, textvariable=self.v_pcopies).pack(side="left", padx=(6, 0))
+        label_with_help(frm, 35, "Плёнка на плате:", HELP["proto_flip"], pad)
+        prow2 = ttk.Frame(frm, style="Card.TFrame")
+        prow2.grid(row=35, column=1, columnspan=2, sticky="w", **pad)
+        self.v_pflip = tk.BooleanVar(value=bool(last.get("proto_flip", False)))
+        self.cb_pflip = ttk.Checkbutton(prow2, text="Печатью вверх, не к плате", variable=self.v_pflip,
+                                        style="Card.TCheckbutton")
+        self.cb_pflip.pack(side="left", padx=(0, 14))
+        self.v_popen = tk.BooleanVar(value=bool(last.get("proto_open", True)))
+        ttk.Checkbutton(prow2, text="Открыть PDF", variable=self.v_popen,
+                        style="Card.TCheckbutton").pack(side="left")
+        self.proto_rows = [w for w in frm.grid_slaves() if 30 <= int(w.grid_info()["row"]) <= 35]
+        self.update_proto_state()
+
         # ---- настройки раздела STEP → PRT (строки 20–23); строки 0–3 (Altium, папка) в нём скрыты ----
         self.common_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) <= 3]
         label_with_help(frm, 20, "Siemens NX:", HELP["prt_nx"], pad)
@@ -777,7 +937,7 @@ class App(tk.Tk):
         prow.grid(row=24, column=0, columnspan=3, sticky="w", padx=6, pady=(8, 0))
         ttk.Checkbutton(prow, text="Открыть папку после перевода", variable=self.v_open,
                         style="Card.TCheckbutton").pack(side="left")
-        self.prt_rows = [w for w in frm.grid_slaves() if int(w.grid_info()["row"]) >= 20]
+        self.prt_rows = [w for w in frm.grid_slaves() if 20 <= int(w.grid_info()["row"]) <= 24]
 
         # ---- кнопка, прогресс и журнал ----
         act.columnconfigure(1, weight=1)
@@ -818,7 +978,7 @@ class App(tk.Tk):
         x2 = self.altium_path()
         self.log("Altium: " + x2 + ("" if os.path.isfile(x2) else
                                     " — НЕ НАЙДЕН: выберите версию или укажите X2.EXE («Обзор…»)"))
-        self.set_mode(last.get("mode") if last.get("mode") in ("step", "prt", "gerber", "assembly", "report")
+        self.set_mode(last.get("mode") if last.get("mode") in ("step", "prt", "gerber", "proto", "assembly", "report")
                       else "step")
         self.after(200, self.poll)
         # размер окна и перегородки — как при прошлом закрытии
@@ -988,10 +1148,11 @@ class App(tk.Tk):
             self.btn.configure(text="Создать отчёт")
             return
         show = {"step": self.step_rows, "gerber": self.gerber_rows, "assembly": self.asm_rows,
-                "prt": self.prt_rows}[mode]
+                "prt": self.prt_rows, "proto": self.proto_rows}[mode]
         # раздел STEP → PRT: без Altium и папки выгрузки, вместо списка плат — файлы STEP
         show = show + ([] if mode == "prt" else self.common_rows)
-        for w in self.step_rows + self.gerber_rows + self.asm_rows + self.prt_rows + self.common_rows:
+        for w in self.step_rows + self.gerber_rows + self.asm_rows + self.prt_rows + self.proto_rows + \
+                self.common_rows:
             if w not in show:
                 w.grid_remove()
         for w in show:
@@ -1000,8 +1161,8 @@ class App(tk.Tk):
         self.tree.configure(displaycolumns=("status", "asm", "color", "project") if mode == "assembly"
                             else ("status", "thick", "color", "project"))
         # справа: стек слоёв или, в разделе Assembly, готовый HTML
-        right_card = {"assembly": self.c_asm, "prt": self.c_prt}.get(mode, self.c_stack)
-        for c in (self.c_stack, self.c_asm, self.c_prt):
+        right_card = {"assembly": self.c_asm, "prt": self.c_prt, "proto": self.c_proto}.get(mode, self.c_stack)
+        for c in (self.c_stack, self.c_asm, self.c_prt, self.c_proto):
             if c is not right_card:
                 c.grid_remove()
         right_card.grid()
@@ -1026,6 +1187,9 @@ class App(tk.Tk):
         elif mode == "step":
             self.btn.configure(text="Выгрузить в STEP")
             self.lbl_out.configure(text="Пусто — каждая плата сохранится в папку своего проекта")
+        elif mode == "proto":
+            self.btn.configure(text="Сделать шаблоны")
+            self.lbl_out.configure(text="Пусто — в папку проекта, в Production\\<плата>_Prototype")
         elif mode == "assembly":
             self.btn.configure(text="Собрать HTML")
             self.lbl_out.configure(text="Пусто — в папку проекта, в Production\\<проект>_Assembly")
@@ -1262,6 +1426,35 @@ class App(tk.Tk):
         self.stack_view.show(core.board_name(pcb), self.stacks.get(os.path.normcase(pcb)))
         if self.mode == "assembly":
             self.show_asm_view(i)
+        if self.mode == "proto":
+            self.show_proto_view(i)
+
+    def show_proto_view(self, i):
+        """Панель «Шаблоны»: листы PDF платы i, если шаблоны уже делали."""
+        prj, pcb = self.jobs[i]
+        item = self.proto_res.get(self.job_key(prj, pcb))
+        self.proto_view.show(core.board_name(pcb), item,
+                             "" if item else "Шаблонов этой платы ещё нет.\nНажмите «Сделать шаблоны».")
+
+    def on_nav_toggle(self, key, on):
+        d = load_last()
+        opened = set(d.get("nav_open", []))
+        (opened.add if on else opened.discard)(key)
+        d["nav_open"] = sorted(opened)
+        save_last(d)
+
+    def update_proto_state(self):
+        """Маска — только для фоторезиста; поле масштаба открыто, только с галочкой «Свой масштаб»."""
+        lut = self.v_ptech.get() == PROTO_TECHS["lut"]
+        self.cb_pmask.state(["disabled"] if lut else ["!disabled"])
+        self.cb_pflip.state(["disabled"] if lut else ["!disabled"])   # у ЛУТ тонер всегда к меди
+        if lut:
+            self.lbl_pmask.pack(side="left", padx=8)
+        else:
+            self.lbl_pmask.pack_forget()
+        if not self.v_pscale_on.get():
+            self.v_pscale.set("100")
+        self.ent_pscale.state(["!disabled"] if self.v_pscale_on.get() else ["disabled"])
 
     def show_asm_view(self, i):
         """Панель «Сборка»: сводка HTML платы i (из кэша, пока файл не изменился)."""
@@ -1560,6 +1753,9 @@ class App(tk.Tk):
         if self.mode == "assembly":
             self.start_assembly(jobs, out_user, opt)
             return
+        if self.mode == "proto":
+            self.start_proto(jobs, out_user, opt)
+            return
         opt["formats"] = [k for k in ("214", "242", "prt") if self.v_fmt[k].get()]
         opt["copper"] = next((k for k, n in COPPER_NAMES.items() if n == self.v_copper.get()), "none")
         opt["one_body"] = self.v_one.get()
@@ -1684,6 +1880,48 @@ class App(tk.Tk):
         # два шага на плату: Altium и сборка HTML
         self.launch(jobs, 2, core.run_assembly_batch, out_user, opt)
 
+    def start_proto(self, jobs, out_user, opt):
+        """Раздел Prototype: проверки и запуск. PDF платы заменяется без вопроса (это не исходные данные)."""
+        try:
+            scale = float(self.v_pscale.get().replace(",", ".")) if self.v_pscale_on.get() else 100.0
+            if not 10 <= scale <= 400:
+                raise ValueError
+            copies = int(self.v_pcopies.get())
+            if not 1 <= copies <= 6:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror(APP_TITLE, "Масштаб — число от 10 до 400 %, копий — от 1 до 6.")
+            return
+        opt.update({"proto_tech": next(k for k, n in PROTO_TECHS.items() if n == self.v_ptech.get()),
+                    "proto_sides": next(k for k, n in PROTO_SIDES.items() if n == self.v_psides.get()),
+                    "proto_scale": scale / 100.0, "proto_flip": self.v_pflip.get(),
+                    "proto_drill": self.v_pdrill.get(), "proto_copies": copies})
+        opt["proto_mask"] = self.v_pmask.get() and opt["proto_tech"] != "lut"
+        opt["proto_flip"] = opt["proto_flip"] and opt["proto_tech"] != "lut"
+        paths = {}
+        for prj, pcb in jobs:
+            p = core.proto_path(prj, core.board_name(pcb), out_user or None, opt["proto_tech"])
+            paths.setdefault(os.path.normcase(os.path.abspath(p)), []).append(p)
+        dup = [v[0] for v in paths.values() if len(v) > 1]
+        if dup:
+            messagebox.showerror(APP_TITLE, "У нескольких плат совпадёт файл шаблонов:\n%s\n\n"
+                                 "Уберите лишнюю плату из списка." % "\n".join(dup))
+            return
+        self.save_state(jobs, out_user, proto_tech=opt["proto_tech"], proto_sides=opt["proto_sides"],
+                        proto_mask=self.v_pmask.get(), proto_scale_on=self.v_pscale_on.get(),
+                        proto_scale_text=self.v_pscale.get(), proto_flip=opt["proto_flip"],
+                        proto_drill=opt["proto_drill"], proto_copies=copies, proto_open=self.v_popen.get())
+
+        def batch(jobs_, out_, opt_, log, status):
+            # картинки листов для панели «Шаблоны» рисуются здесь, в потоке выгрузки
+            def st(i, state, info=None):
+                if state == "done":
+                    info["png"] = proto_pngs(info, jobs_[i])
+                status(i, state, info)
+            return core.run_proto_batch(jobs_, out_, opt_, log, st)
+        # два шага на плату: Altium и PDF
+        self.launch(jobs, 2, batch, out_user, opt)
+
     def save_state(self, jobs, out_user, **extra):
         """Запомнить список плат и настройки в last.json (дополняя то, что там уже есть)."""
         d = load_last()
@@ -1710,7 +1948,8 @@ class App(tk.Tk):
         self.log("-" * 60)
         self.log(("Файлов в очереди: %d (STEP → PRT)" if self.mode == "prt" else "Плат в очереди: %d (%s)")
                  % ((len(jobs),) if self.mode == "prt" else
-                    (len(jobs), {"gerber": "Gerber", "assembly": "Assembly"}.get(self.mode, "STEP"))))
+                    (len(jobs), {"gerber": "Gerber", "assembly": "Assembly",
+                                 "proto": "Prototype"}.get(self.mode, "STEP"))))
 
         def work():
             try:
@@ -1754,7 +1993,7 @@ class App(tk.Tk):
     def thickness_bad(self, th):
         # в разделе Gerber толщину не проверяем: её задают при заказе, а у панелей стек часто
         # оставлен по умолчанию — красный цвет там только мешал бы
-        if self.mode in ("gerber", "assembly"):
+        if self.mode in ("gerber", "assembly", "proto"):
             return False
         t_min, t_max = self.opt.get("thickness_check_mm", [1.5, 2.0])
         return not (t_min - 1e-6 <= th <= t_max + 1e-6)
@@ -1770,7 +2009,7 @@ class App(tk.Tk):
         if state == "altium":
             self.set_row(i, status="Altium…")
         elif state == "build":
-            self.set_row(i, status="сборка HTML…" if self.run_mode == "assembly" else "сборка STEP…")
+            self.set_row(i, status={"assembly": "сборка HTML…", "proto": "PDF…"}.get(self.run_mode, "сборка STEP…"))
             self.bar.step(1)
         elif state == "done" and "html" in info:         # Assembly: файл запомнить, в колонке «Открыть»
             prj, pcb = self.run_jobs[i]
@@ -1779,6 +2018,23 @@ class App(tk.Tk):
                          tag="warn" if info["warnings"] else "ok")
             self.show_asm(i)
             self.on_select()                             # панель «Сборка» — по новому файлу
+            self.bar.step(1)
+        elif state == "done" and "pdf" in info:          # Prototype: листы — в панель «Шаблоны»
+            prj, pcb = self.run_jobs[i]
+            sides = {"both": "оба слоя", "top": "верхний слой", "bottom": "нижний слой"}
+            self.proto_res[self.job_key(prj, pcb)] = {
+                "pdf": info["pdf"], "png": info.get("png", []),
+                "info": "%s, плата %.1f × %.1f мм, листов %d (%s). Печать — масштаб 100 %%." % (
+                    sides[info["sides"]], info["size_mm"][0], info["size_mm"][1], len(info["pages"]),
+                    info["paper"])}
+            d = load_last()
+            d["proto_res"] = self.proto_res
+            save_last(d)
+            self.set_row(i, status="проверьте" if info["warnings"] else "готово",
+                         tag="warn" if info["warnings"] else "ok")
+            sel = self.tree.selection()
+            if not sel or self.tree.get_children().index(sel[0]) == self.jobs.index((prj, pcb)):
+                self.proto_view.show(core.board_name(pcb), self.proto_res[self.job_key(prj, pcb)])
             self.bar.step(1)
         elif state == "done" and "zip" in info:          # Gerber: есть замечания — оранжевым
             self.set_row(i, status="проверьте" if info["warnings"] else "готово",
@@ -1810,6 +2066,11 @@ class App(tk.Tk):
                 for r in results:
                     if r and r.get("html"):
                         os.startfile(r["html"])
+        elif self.run_mode == "proto":
+            if self.v_popen.get():
+                for r in results:
+                    if r and r.get("pdf"):
+                        os.startfile(r["pdf"])
         elif self.v_open.get():
             # открыть каждую папку с результатами один раз
             opened = set()
@@ -1858,6 +2119,17 @@ class App(tk.Tk):
                 ttk.Label(body, text=r["html"], wraplength=540, style="Muted.TLabel").pack(anchor="w")
                 tk.Label(body, bg=BRT["card"], fg=BRT["text"], justify="left", anchor="w", font=(F, 9),
                          text="Позиций %d, компонентов %d" % (r["lines"], r["count"])).pack(anchor="w", pady=(2, 0))
+                for w in r["warnings"]:
+                    tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
+                             font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
+                continue
+            if "pdf" in r:                               # Prototype: файл, слои, размер, листы
+                ttk.Label(body, text=r["pdf"], wraplength=540, style="Muted.TLabel").pack(anchor="w")
+                sides = {"both": "оба", "top": "верхний", "bottom": "нижний"}
+                tk.Label(body, bg=BRT["card"], fg=BRT["text"], justify="left", anchor="w", font=(F, 9),
+                         text="Слои меди: %s (по рисунку: %s), плата %.1f × %.1f мм, листов %d, %s"
+                              % (sides[r["sides"]], sides[r["found"]], r["size_mm"][0], r["size_mm"][1],
+                                 len(r["pages"]), r["paper"])).pack(anchor="w", pady=(2, 0))
                 for w in r["warnings"]:
                     tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
                              font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
@@ -1933,11 +2205,24 @@ def main():
         ap.add_argument("--assembly", action="store_true",
                         help="HTML-помощник пайки вместо STEP (файл: --out\\<проект>_Assembly\\<плата>_Assembly.html "
                              "или <проект>\\Production\\<проект>_Assembly\\...)")
+        ap.add_argument("--proto", choices=["lut", "film", "positive"],
+                        help="PDF-шаблоны для ручного изготовления вместо STEP: lut — ЛУТ, film — фоторезист "
+                             "плёночный, positive — позитивный (файл: --out\\плата_Prototype\\...)")
+        ap.add_argument("--proto-sides", choices=["auto", "top", "bottom", "both"], help="с --proto: слои меди")
+        ap.add_argument("--proto-mask", action="store_true", help="с --proto film/positive: страница маски")
+        ap.add_argument("--proto-scale", type=float, help="с --proto: масштаб, %% (по умолчанию 100)")
         ap.add_argument("--layers", action="store_true",
                         help="как до v2.1: медь и шелкография отдельными поверхностями, компоненты по телам Altium")
         ap.add_argument("--origin", choices=["corner", "altium"],
                         help="начало координат: corner — угол платы снизу, altium — как в Altium")
         a = ap.parse_args()
+        if a.proto:
+            opt["proto_tech"] = a.proto
+            opt["proto_mask"] = a.proto_mask
+            if a.proto_sides:
+                opt["proto_sides"] = a.proto_sides
+            if a.proto_scale:
+                opt["proto_scale"] = a.proto_scale / 100.0
         opt["copper"] = a.copper or core.copper_mode(opt)
         if a.layers:
             opt["one_body"] = False
@@ -1965,7 +2250,9 @@ def main():
                 lf.write(m + "\n")
                 lf.flush()
             try:
-                if a.assembly:
+                if a.proto:
+                    res = core.run_proto_batch(jobs, a.out, opt, core.Logger(sink))
+                elif a.assembly:
                     res = core.run_assembly_batch(jobs, a.out, opt, core.Logger(sink))
                 elif a.gerber:
                     res = core.run_production_batch(jobs, a.out, opt, core.Logger(sink))
@@ -1975,7 +2262,7 @@ def main():
                 lf.write(traceback.format_exc())
                 sys.exit(1)
             for (prj, pcb), r in zip(jobs, res):
-                done = r.get("zip") or r.get("html") or ", ".join(r.get("paths", []))
+                done = r.get("zip") or r.get("html") or r.get("pdf") or ", ".join(r.get("paths", []))
                 lf.write("ИТОГ %s: %s\n" % (core.board_name(pcb), r.get("error") or done))
             if any("error" in r for r in res):
                 sys.exit(1)
