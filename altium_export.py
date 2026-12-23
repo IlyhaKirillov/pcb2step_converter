@@ -14,6 +14,7 @@
 import ctypes
 import glob
 import os
+import re
 import subprocess
 import threading
 import time
@@ -688,6 +689,11 @@ def pcb_stack(pcb_path):
 # ---------------------------------------------------------------------------
 # Окна, в которых программа сама нажимает кнопку: заголовок -> текст кнопки.
 AUTO_PRESS = {"Component(s) Update Options": "OK"}
+# Окно перед выгрузкой, если на плате есть проблемы (например, не перезалитые полигоны). Оно на WPF:
+# кнопок Windows в нём нет, поэтому кнопка нажимается по имени через UI Automation (press_wpf).
+HEALTH_TITLE = "PCB Health Check Issues Detected"
+HEALTH_BUTTON = "Generate Outputs"
+HEALTH_FILE = "altium_health.txt"        # в рабочей папке выгрузки: что нашёл Altium (read_health)
 
 _user32 = ctypes.windll.user32
 _WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -728,11 +734,80 @@ def _children(h):
     return out
 
 
-def handle_dialogs(seen, log):
-    """Нажать OK в известных окнах Altium; про остальные диалоги — записать в журнал.
+def press_wpf(hwnd, button):
+    """Нажать кнопку с текстом button в окне WPF. Возвращает (нажата, тексты окна).
+    UI Automation — через PowerShell (есть в Windows), чтобы не добавлять библиотеку в сборку."""
+    script = """
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$w = $A::FromHandle([IntPtr]%d)
+$all = $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)
+$b = $null
+foreach ($e in $all) {
+    $t = $e.Current.ControlType
+    if ($t -eq [System.Windows.Automation.ControlType]::Text) { 'T ' + $e.Current.Name }
+    if ($t -eq [System.Windows.Automation.ControlType]::Button -and $e.Current.Name -eq '%s') { $b = $e }
+}
+if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); 'PRESSED' }
+""" % (hwnd, button)
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return False, []
+    lines = r.stdout.decode("utf-8", "replace").splitlines()
+    return "PRESSED" in lines, [s[2:].strip() for s in lines if s.startswith("T ")]
+
+
+def health_items(texts):
+    """Строки «проблема: число» из надписей окна PCB Health Check. Altium пишет название и число
+    отдельными надписями («Shelved/Modified Polygons», «: 8») — склеиваем."""
+    out, prev = [], ""
+    for t in texts:
+        if re.match(r":\s*\d+$", t):
+            out.append(prev + t)
+        elif re.search(r"\S:\s*\d+$", t):
+            out.append(t)
+        prev = t
+    return out
+
+
+def read_health(work_dir):
+    """Предупреждения о проблемах платы, которые Altium нашёл перед выгрузкой, — для окна итога."""
+    try:
+        with open(os.path.join(work_dir, HEALTH_FILE), encoding="utf-8") as f:
+            items = [s.strip() for s in f if s.strip()]
+    except OSError:
+        return []
+    text = "Altium нашёл проблемы на плате (PCB Health Check) — медь в выгрузке может быть неверной"
+    if items:
+        text += ": " + "; ".join(items)
+    if not items or any("olygon" in s for s in items):
+        text += (". Верните убранные (shelved) полигоны и перезалейте все: Tools » Polygon Pours » "
+                 "Repour All, сохраните плату и выгрузите заново")
+    return [text + "."]
+
+
+def handle_dialogs(seen, log, work_dir=None):
+    """Нажать кнопку в известных окнах Altium; про остальные диалоги — записать в журнал.
     Возвращает текст окна ошибки скрипта ('Error'), если оно появилось, иначе None."""
     for h in _top_windows():
         title = _wtext(h)
+        if title == HEALTH_TITLE:
+            ok, texts = press_wpf(h, HEALTH_BUTTON)
+            if ok:
+                items = health_items(texts)
+                log("  ВНИМАНИЕ: Altium: окно «%s» (%s) — нажато %s"
+                    % (title, "; ".join(items) or "без подробностей", HEALTH_BUTTON))
+                if work_dir:
+                    with open(os.path.join(work_dir, HEALTH_FILE), "w", encoding="utf-8") as f:
+                        f.write("\n".join(items))
+            elif h not in seen:
+                seen.add(h)
+                log("  Altium показал окно «%s»: кнопка не нажалась, нажмите в нём «%s»" % (title, HEALTH_BUTTON))
+            continue
         if title in AUTO_PRESS:
             want = AUTO_PRESS[title]
             for c in _children(h):
@@ -873,7 +948,7 @@ def _run_altium(x2_exe, prj, log_path, timeout, log):
             proc.kill()
             log("Altium остановлен по кнопке «✕»")
             raise Cancelled("Остановлено пользователем")
-        err = handle_dialogs(seen, dlog)
+        err = handle_dialogs(seen, dlog, os.path.dirname(log_path))
         if err:
             raise RuntimeError("Altium показал ошибку и остановился:\n%s\n\n"
                                "Нажмите OK в окне Altium и закройте его без сохранения." % err)
