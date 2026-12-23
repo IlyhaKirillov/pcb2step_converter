@@ -288,6 +288,19 @@ class NavBar(tk.Frame):
         self.current = None
         tk.Frame(self, height=14, bg=self.BG).pack(fill="x")
 
+    def add_button(self, command):
+        """Кнопка внизу панели (обновление программы). Вызывать до add: тогда в низком окне место
+        остаётся за ней. Вид и текст — set_button."""
+        self.button = tk.Label(self, font=(FONT, 9, "bold"), pady=8)
+        self.button.pack(side="bottom", fill="x", padx=10, pady=10)
+        self.button.bind("<ButtonRelease-1>", lambda e: command())
+
+    def set_button(self, text, accent=False, active=True):
+        """accent — оранжевая (есть обновление), active=False — занята, курсор обычный."""
+        self.button.configure(text=text, bg=BRT["orange"] if accent else self.HOVER,
+                              fg="#1E2B37" if accent else "white" if active else "#CFE3F5",
+                              cursor="hand2" if active else "arrow")
+
     def _bind(self, key, parts):
         for w in parts:
             w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))

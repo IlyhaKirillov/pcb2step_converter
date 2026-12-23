@@ -17,6 +17,7 @@ import tempfile
 import threading
 import traceback
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
@@ -26,10 +27,11 @@ import pcb_step_plus as core
 import proto_view
 import report_ui
 import ui_style
+import updater
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.6"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -488,7 +490,8 @@ def save_last(d):
 
 
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, notice=""):
+        """notice — чем закончилось обновление: "--updated", "--update-failed" или пусто."""
         super().__init__()
         self.title(APP_TITLE)
         try:
@@ -519,6 +522,7 @@ class App(tk.Tk):
         main.pack(fill="both", expand=True)
         self.nav = ui_style.NavBar(main, self.set_mode, on_toggle=self.on_nav_toggle)
         self.nav.pack(side="left", fill="y")
+        self.init_update(notice)             # кнопка обновления внизу панели
         # подпункты спрятаны под стрелкой у раздела; какие разделы раскрыты — в last.json
         self.nav.add("step", "PCB → STEP", "3D-модель для CAD")
         self.nav.add_sub("prt", "STEP → PRT", "перевод в NX")
@@ -1016,6 +1020,10 @@ class App(tk.Tk):
             return
         if not self.busy() and not self.report.confirm_discard():
             return                           # «Отмена» в вопросе о несохранённом отчёте
+        self.close_window()
+
+    def close_window(self):
+        """Запомнить размеры и выбор и закрыть окно без вопросов."""
         try:
             d = load_last()
             sash = {"v": self.vpaned.sash_coord(0)[1], "h": self.paned.sash_coord(0)[0],
@@ -1032,6 +1040,102 @@ class App(tk.Tk):
             pass                             # размеры не запомнились — не мешать закрытию
         altium_export.CANCEL.set()           # Altium и NX этой выгрузки не оставлять висеть
         self.destroy()
+
+    # ---------- обновление программы (updater.py) ----------
+    def init_update(self, notice):
+        self.upd = updater.Updater(APP_VERSION, updater.installed_dir() is not None)
+        self.upd_asked = False               # проверку начал пользователь: итог показать сообщением
+        self.upd_note = ""                   # короткая надпись на кнопке вместо обычной
+        self.updating = False
+        self.nav.add_button(self.on_update)
+        if notice == "--updated":
+            self.show_note("Обновлено до v" + APP_VERSION)
+        elif notice == "--update-failed":
+            self.after(600, lambda: messagebox.showwarning(
+                APP_TITLE, "Обновление не установилось, работает версия v%s.\n\nПопробуйте ещё раз или скачайте "
+                "установщик вручную: %s\n\nЖурнал установки: %s" % (
+                    APP_VERSION, updater.RELEASES_PAGE, os.path.join(updater.FOLDER, "install.log"))))
+        threading.Thread(target=updater.clean, args=(APP_VERSION,), daemon=True).start()
+        self.after(2000, self.hourly_update)
+        self.poll_update()
+
+    def hourly_update(self):
+        self.upd.check()
+        self.after(updater.CHECK_EVERY_S * 1000, self.hourly_update)
+
+    def show_note(self, text):
+        self.upd_note = text
+        self.after(6000, lambda: setattr(self, "upd_note", ""))
+
+    def poll_update(self):
+        u, st = self.upd, self.upd.state
+        if self.upd_asked and st not in ("checking", "loading"):
+            self.upd_asked = False
+            if st == "idle":
+                self.show_note("У вас последняя версия")
+            elif st == "error":
+                self.after_idle(lambda: messagebox.showwarning(APP_TITLE, "Обновление: " + u.error))
+        if self.updating:
+            self.nav.set_button("Запускаю установщик…", active=False)
+        elif st == "ready":
+            self.nav.set_button("Обновить до v" + u.rel["version"], accent=True)
+        elif st == "available":
+            self.nav.set_button("Вышла v%s — скачать" % u.rel["version"], accent=True)
+        elif self.upd_note:
+            self.nav.set_button(self.upd_note, active=False)
+        elif st == "loading":
+            self.nav.set_button("Загрузка v%s: %d %%" % (u.rel["version"], u.percent), active=False)
+        elif st == "checking":
+            self.nav.set_button("Проверяю…", active=False)
+        else:
+            self.nav.set_button("Проверить обновления")
+        self.after(300, self.poll_update)
+
+    def on_update(self):
+        """Кнопка внизу левой панели: проверить обновления, а если новая версия скачана — поставить её."""
+        u = self.upd
+        if self.updating or u.state in ("checking", "loading"):
+            return
+        if u.state == "available":           # программа из архива: установщик поставил бы вторую копию
+            webbrowser.open(updater.RELEASES_PAGE)
+            return
+        if u.state != "ready":
+            self.upd_asked, self.upd_note = True, ""
+            u.check()
+            return
+        if self.busy():
+            messagebox.showinfo(APP_TITLE, "Идёт выгрузка. Обновите программу, когда она закончится.")
+            return
+        if updater.other_instances():
+            messagebox.showinfo(APP_TITLE, "Программа открыта ещё в одном окне или выполняет выгрузку. "
+                                           "Закройте её там и нажмите «Обновить» снова.")
+            return
+        if not self.report.confirm_discard():
+            return
+        self.updating = True
+        self.attributes("-disabled", True)   # пока запускается установщик, новую выгрузку не начать
+        res = {}
+
+        def work():
+            try:
+                updater.launch(u.path, u.rel, updater.installed_dir())
+                res["ok"] = True
+            except Exception as e:
+                res["error"] = updater.error_text(e)
+
+        def wait():
+            if "ok" in res:
+                self.close_window()          # установщик уже работает и ждёт закрытия
+            elif "error" in res:
+                self.updating = False
+                self.attributes("-disabled", False)
+                u.state = "idle"             # следующее нажатие проверит и скачает заново
+                messagebox.showerror(APP_TITLE, "Обновление не установлено, программа работает как раньше.\n\n"
+                                     + res["error"])
+            else:
+                self.after(100, wait)
+        threading.Thread(target=work, daemon=True).start()
+        wait()
 
     # ---------- версия Altium Designer ----------
     def init_altium(self, last):
@@ -2186,6 +2290,9 @@ class App(tk.Tk):
 def main():
     # с параметрами (--project ...) работает без окна: для проверки и автоматизации;
     # журнал пишется в pcb_step_plus.log рядом с результатом
+    if sys.argv[1:] in (["--updated"], ["--update-failed"]):     # окно открыл установщик обновления
+        App(sys.argv[1]).mainloop()
+        return
     if len(sys.argv) > 1:
         opt = load_settings()
         import argparse
