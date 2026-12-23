@@ -31,7 +31,7 @@ import updater
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.7"
+APP_VERSION = "2.8"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -951,7 +951,7 @@ class App(tk.Tk):
         self.bar = ttk.Progressbar(act, mode="determinate", value=0)   # в покое пустая
         self.bar.grid(row=0, column=1, sticky="ew", padx=(16, 0))
         # остановка выгрузки — справа, напротив кнопки выгрузки; активна только во время работы
-        self.btn_stop = ttk.Button(act, text="✕", width=3, command=self.stop)
+        self.btn_stop = ttk.Button(act, text="✕", width=3, style="Stop.TButton", command=self.stop)
         self.btn_stop.grid(row=0, column=2, sticky="e", padx=(12, 0))
         self.btn_stop.state(["disabled"])
         Tooltip(self.btn_stop, "Остановить выгрузку")
@@ -961,7 +961,7 @@ class App(tk.Tk):
         self.txt.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(10, 0))
 
         # ---- раздел «Отчёты»: свой редактор вместо списка плат и настроек (set_mode меняет области) ----
-        self.report = report_ui.ReportEditor(self.vpaned, self, last, help_icon)
+        self.report = report_ui.ReportEditor(self.vpaned, self, last, help_icon, resource)
 
         # платы из прошлого запуска — после того как созданы все виджеты (нужна панель стека)
         saved_colors = last.get("job_colors", {})
