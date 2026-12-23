@@ -89,11 +89,33 @@ MIC_HELP = ("Надиктовать текст. Щёлкните — откро�
             "где стоит курсор. Ещё щелчок — остановить. Убрать окошко ввода — крестик в его углу или Esc.\n\n"
             "Язык речи — это язык ввода Windows: для русского включите русскую раскладку. Нужен интернет: речь "
             "распознаёт Microsoft. Термины и номера компонентов после диктовки проверяйте.")
-PREVIEW_HELP = ("Примерный вид документа: шрифты, цвета, оформление текста, плашки и рисунки в их настоящем "
-                "размере (под подписью — сколько сантиметров займёт рисунок). Обновляется сам, пока вы "
-                "набираете. Это приближение: где Word перенесёт страницу, здесь не видно — серые полосы "
-                "показывают только обязательные разрывы (обложка, сводка, разделы с новой страницы). Точный вид — "
-                "«Создать отчёт» с галочкой PDF.")
+PREVIEW_HELP = ("Документ по листам A4: видно, что на какой лист попадёт и сколько места останется. У подписи "
+                "рисунка оранжевым — его размер в сантиметрах (в сам документ эта надпись не попадает). Обновляется "
+                "сам, пока вы набираете. Ширину меняйте перегородкой слева: листы подстроятся.\n\n"
+                "Переносы считает программа по правилам Word. В редких случаях Word может перенести строку "
+                "или рисунок иначе; точный вид — «Создать отчёт» с галочкой PDF.")
+TITLE_HELP = ("Каждая строка — отдельная строка крупного названия на обложке. В нижнем колонтитуле название "
+              "идёт одной строкой.")
+FIELDS_HELP = ("Подпись слева можно менять: «Автор ревью», «Кому», «Исполнитель проекта»… Строки с пустым "
+               "значением на обложку не попадают. «Отдел» идёт ещё и в верхний колонтитул каждого листа.")
+SUMMARY_HELP = [("report_opt_summary", "Сводка\nОтдельный лист сразу после обложки. Сверху цветные плашки: сколько "
+                 "замечаний каждой категории. Ниже таблица всех подразделов с номером, разделом и категорией — "
+                 "видно всё ревью на одном листе. Собирается сама, заполнять ничего не нужно.")]
+CHECKLIST_HELP = [("report_opt_checklist", "Что исправить\nПоследний раздел отчёта, с нового листа: список для "
+                   "исполнителя. Попадают подразделы с категориями «Критично», «Важно», «Вопрос» и «Рекомендация», "
+                   "самое срочное сверху. Флажки нажимаются прямо в Word — исполнитель отмечает сделанное.")]
+RECHECK_HELP = [("report_opt_recheck", "Повторное ревью\nСтрока под чек-листом с местами для даты и ФИО. Её "
+                 "заполняют вручную в Word, когда исправления проверены. Без чек-листа строки нет.")]
+
+
+def on_screen(geometry):
+    """Окно с такой геометрией («720x900+1950+40») видно хотя бы на одном из подключённых экранов."""
+    m = re.match(r"^(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$", geometry or "")
+    if not m:
+        return False
+    w, _, x, y = (int(v) for v in m.groups())
+    # точка на заголовке окна: за неё окно можно взять мышью; 0 — «не искать ближайший экран»
+    return bool(ctypes.windll.user32.MonitorFromPoint(wintypes.POINT(x + w // 2, y + 15), 0))
 
 
 def content_help(box):
@@ -588,7 +610,7 @@ class FormatBar:
 
 # ---------------------------------------------------------------------------
 class ReportEditor(ttk.Frame):
-    def __init__(self, parent, app, last, help_icon):
+    def __init__(self, parent, app, last, help_icon, asset):
         super().__init__(parent)
         self.app = app
         self.help_icon = help_icon            # значок «?» с подсказкой (app.help_icon)
@@ -671,10 +693,24 @@ class ReportEditor(ttk.Frame):
 
         # ---- ещё правее (по кнопке): предпросмотр документа ----
         self.c_pv, ipv = ui_style.card(paned, "Предпросмотр", PREVIEW_HELP, help_icon)
-        self.preview = report_view.PreviewPane(ipv, self)
-        self.preview.pack(fill="both", expand=True)
+        ttk.Button(ipv.head, text="В отдельное окно", style="Small.TButton",
+                   command=self.detach_preview).pack(side="right")
+        self.asset = asset
+        self.pv_panel = report_view.PreviewPane(ipv, self, asset)
+        self.pv_panel.pack(fill="both", expand=True)
+        self.preview = self.pv_panel         # тот, что сейчас показан: в панели или в отдельном окне
+        self.pv_window = None                # отдельное окно предпросмотра (Toplevel)
+        self.pv_apart = bool(last.get("report_preview_apart", False))   # где показывать: окно или панель
+        self.pv_geometry = last.get("report_preview_geometry", "")
+        # перегородку у предпросмотра двигает программа: панель едет поверх редактора, а поля редактора
+        # перестраиваются один раз, когда кнопку мыши отпустили (иначе рывки: ~50 мс на кадр)
+        self.pv_drag = None
+        paned.bind("<ButtonPress-1>", self.sash_press)
+        paned.bind("<B1-Motion>", self.sash_motion)
+        paned.bind("<ButtonRelease-1>", self.sash_release)
         self.pv_width = int(last.get("report_preview_w", 620))
         self.pv_on = False
+        self.pv_stop = None                  # остановить идущую анимацию открытия
 
         self.drop = FileDrop(app)
         top = app.winfo_toplevel()
@@ -691,7 +727,12 @@ class ReportEditor(ttk.Frame):
         self.report_dir = last.get("report_dir", "")
         self.refresh_tree()
         self.select(("cover",))
-        self.toggle_preview(bool(last.get("report_preview", False)))
+        self.pv_wait = bool(last.get("report_preview", False))
+        if not self.pv_apart:
+            self.toggle_preview(self.pv_wait, smooth=False)
+            self.pv_wait = False
+        else:                                # отдельное окно — когда раздел «Отчёты» впервые откроют
+            self.bind("<Map>", self.first_show, add="+")
 
     # ---------- состояние ----------
     def touch(self):
@@ -700,16 +741,161 @@ class ReportEditor(ttk.Frame):
             self.show_file()
         self.preview.schedule()
 
-    def toggle_preview(self, show=None):
+    def toggle_preview(self, show=None, smooth=True):
+        """Показать или убрать предпросмотр — в панели справа или в отдельном окне (где был в прошлый раз).
+        Панель плавно выезжает поверх редактора, уже с готовым листом внутри; в ряд с остальными она
+        встаёт один раз, в конце — поэтому без рывков."""
         show = not self.pv_on if show is None else show
-        if show and not self.pv_on:
-            self.paned.add(self.c_pv, minsize=320, width=self.pv_width, stretch="always")
-            self.after(60, lambda: (self.preview.render(), self.preview.goto(self.sel)))
-        elif not show and self.pv_on:
-            self.pv_width = self.c_pv.winfo_width() or self.pv_width
-            self.paned.forget(self.c_pv)
+        if show == self.pv_on:
+            return
         self.pv_on = show
         self.btn_preview.configure(text="Скрыть предпросмотр" if show else "Предпросмотр")
+        if self.pv_apart:
+            self.open_window() if show else self.close_window()
+            return
+        p, pv = self.paned, self.pv_panel
+        if self.pv_stop:
+            self.pv_stop()
+            self.pv_stop = None
+        if not (smooth and self.winfo_viewable()):
+            if show:
+                p.add(self.c_pv, minsize=320, width=self.pv_width, stretch="always")
+                self.after(60, lambda: (pv.render(), pv.goto(self.sel)))
+            elif self.pv_docked():
+                p.forget(self.c_pv)
+            else:
+                self.c_pv.place_forget()
+            return
+        total = p.winfo_width()
+        fresh = False
+        if self.pv_docked():
+            self.pv_width = w = self.c_pv.winfo_width()
+            here = 0
+            self.pv_float(w)
+        elif self.c_pv.winfo_manager() == "place":      # прошлая анимация прервана на полпути
+            w = self.c_pv.winfo_width()
+            here = self.c_pv.winfo_x() - (total - w)
+        else:
+            fresh = True
+            here = w = max(320, min(self.pv_width, self.pv_room()))
+            self.pv_float(w, w)
+        if fresh and show:
+            self.update_idletasks()              # панель получила размер — лист нарисовать до показа
+            pv.render()
+            pv.goto(self.sel)
+        end = 0 if show else w
+
+        def step(k):
+            self.c_pv.place_configure(x=round(total - w + here + (end - here) * k))
+
+        def done():
+            self.pv_stop = None
+            if show:
+                self.pv_dock(w)
+            else:
+                self.c_pv.place_forget()
+        self.pv_stop = ui_style.animate(self, 240, step, done)
+
+    def pv_docked(self):
+        """Панель предпросмотра стоит в ряду с остальными (не едет и не скрыта)."""
+        return str(self.c_pv) in [str(x) for x in self.paned.panes()]
+
+    def pv_room(self):
+        """Наибольшая ширина предпросмотра: редактору остаётся его минимум (420) и две перегородки по 12."""
+        return max(320, self.paned.winfo_width() - self.paned.sash_coord(0)[0] - 2 * 12 - 420)
+
+    def pv_float(self, w, dx=0):
+        """Панель поверх редактора у правого края, сдвинута вправо на dx."""
+        if self.pv_docked():
+            self.paned.forget(self.c_pv)
+        self.c_pv.place(in_=self.paned, x=self.paned.winfo_width() - w + dx, y=0, width=w, relheight=1)
+        self.c_pv.lift()
+
+    def pv_dock(self, w):
+        self.c_pv.place_forget()
+        self.paned.add(self.c_pv, minsize=320, width=w, stretch="always")
+
+    # ---------- перегородка между редактором и предпросмотром ----------
+    def sash_press(self, e):
+        part = self.paned.identify(e.x, e.y)
+        if not part or part[0] != 1 or self.pv_stop:
+            return None                          # перегородка у дерева — обычная, tk
+        w = self.c_pv.winfo_width()
+        self.pv_drag = (e.x_root, w)
+        self.pv_float(w)
+        return "break"
+
+    def sash_motion(self, e):
+        if not self.pv_drag:
+            return None
+        x0, w0 = self.pv_drag
+        w = max(320, min(w0 + x0 - e.x_root, self.pv_room()))
+        self.c_pv.place_configure(x=self.paned.winfo_width() - w, width=w)
+        return "break"
+
+    def sash_release(self, _e):
+        if not self.pv_drag:
+            return None
+        self.pv_drag = None
+        self.pv_dock(self.c_pv.winfo_width())
+        return "break"
+
+    # ---------- предпросмотр в отдельном окне ----------
+    def first_show(self, _e=None):
+        if self.pv_wait:
+            self.pv_wait = False
+            self.after(100, lambda: self.toggle_preview(True))
+
+    def detach_preview(self):
+        """«В отдельное окно»: предпросмотр уходит из панели в своё окно (например, на второй экран)."""
+        self.toggle_preview(False, smooth=False)
+        self.pv_apart = True
+        self.toggle_preview(True)
+
+    def attach_preview(self):
+        """«Вернуть в программу»: из отдельного окна обратно в панель."""
+        self.toggle_preview(False)
+        self.pv_apart = False
+        self.toggle_preview(True)
+
+    def open_window(self):
+        top = self.winfo_toplevel()
+        win = tk.Toplevel(top, bg=BRT["bg"])
+        win.withdraw()
+        win.title("Предпросмотр отчёта")
+        win.minsize(320, 360)
+        card, box = ui_style.card(win, "Предпросмотр", PREVIEW_HELP, self.help_icon)
+        card.pack(fill="both", expand=True, padx=8, pady=8)
+        ttk.Button(box.head, text="Вернуть в программу", style="Small.TButton",
+                   command=self.attach_preview).pack(side="right")
+        self.preview = report_view.PreviewPane(box, self, self.asset)
+        self.preview.pack(fill="both", expand=True)
+        if on_screen(self.pv_geometry):
+            win.geometry(self.pv_geometry)
+        else:                                    # первый раз (или тот экран отключён) — рядом с программой
+            h = min(1000, win.winfo_screenheight() - 120)
+            win.geometry("%dx%d+%d+%d" % (720, h, top.winfo_rootx() + 80, max(0, top.winfo_rooty() + 20)))
+        win.protocol("WM_DELETE_WINDOW", lambda: self.toggle_preview(False))
+        self.pv_window = win
+        win.deiconify()
+        win.update_idletasks()
+        self.preview.render()
+        self.preview.goto(self.sel)
+        # пока окно свёрнуто, лист не рисуется — догнать правки, когда его развернут
+        self.preview.bind("<Map>", lambda e: self.preview.schedule(30))
+
+    def window_geometry(self):
+        """Размер и место отдельного окна; у развёрнутого на весь экран — его обычные."""
+        if self.pv_window.state() != "normal":
+            self.pv_window.state("normal")
+            self.pv_window.update_idletasks()
+        return self.pv_window.geometry()
+
+    def close_window(self):
+        self.pv_geometry = self.window_geometry()
+        self.preview = self.pv_panel
+        self.pv_window.destroy()
+        self.pv_window = None
 
     def show_file(self):
         name = os.path.basename(self.path) if self.path else "новый отчёт (не сохранён)"
@@ -717,10 +903,13 @@ class ReportEditor(ttk.Frame):
 
     def settings(self):
         """Для last.json при закрытии программы."""
-        if self.pv_on and self.c_pv.winfo_width() > 1:
+        if self.pv_window:
+            self.pv_geometry = self.window_geometry()
+        elif self.pv_on and self.pv_docked() and self.c_pv.winfo_width() > 1:
             self.pv_width = self.c_pv.winfo_width()
         return {"report_path": self.path, "report_pdf": self.v_pdf.get(), "report_open": self.v_open.get(),
-                "report_dir": self.report_dir, "report_preview": self.pv_on, "report_preview_w": self.pv_width}
+                "report_dir": self.report_dir, "report_preview": self.pv_on or self.pv_wait, "report_preview_w": self.pv_width,
+                "report_preview_apart": self.pv_apart, "report_preview_geometry": self.pv_geometry}
 
     def confirm_discard(self):
         """Перед «Новый», «Открыть» и закрытием: True — можно продолжать."""
@@ -1127,16 +1316,12 @@ class ReportEditor(ttk.Frame):
         c = self.rep["cover"]
         self.row_label(b, 0, "Тип документа:")
         self.entry(b, c, "doc_type").grid(row=0, column=1, sticky="ew", pady=4)
-        self.row_label(b, 1, "Название:")
+        lbl = ttk.Frame(b, style="Card.TFrame")
+        lbl.grid(row=1, column=0, sticky="nw", padx=(0, 10), pady=4)
+        ttk.Label(lbl, text="Название:", style="Card.TLabel").pack(side="left")
+        self.help_icon(lbl, TITLE_HELP).pack(side="left", padx=(6, 0))
         self.text(b, c, "title", height=2).grid(row=1, column=1, sticky="ew", pady=4)
-        ttk.Label(b, text="Каждая строка — отдельная строка крупного названия на обложке; в колонтитуле "
-                          "название идёт одной строкой", style="Muted.TLabel", wraplength=480
-                  ).grid(row=2, column=1, sticky="w")
-        ttk.Label(b, text="Поля обложки", style="CardTitle.TLabel").grid(row=3, column=0, columnspan=2,
-                                                                          sticky="w", pady=(14, 4))
-        ttk.Label(b, text="Подпись слева можно менять: «Автор ревью», «Кому», «Исполнитель проекта»… "
-                          "Пустые строки на обложку не попадают. «Отдел» идёт ещё и в колонтитул.",
-                  style="Muted.TLabel", wraplength=480).grid(row=4, column=0, columnspan=2, sticky="w")
+        self.title_help(b, "Поля обложки", FIELDS_HELP).grid(row=3, column=0, columnspan=2, sticky="w", pady=(14, 4))
         for k, fld in enumerate(c["fields"]):
             row = ttk.Frame(b, style="Card.TFrame")
             row.grid(row=5 + k, column=0, columnspan=2, sticky="ew", pady=2)
@@ -1152,15 +1337,21 @@ class ReportEditor(ttk.Frame):
         ttk.Label(b, text="Состав отчёта", style="CardTitle.TLabel").grid(row=r0, column=0, columnspan=2,
                                                                            sticky="w", pady=(14, 4))
         o = self.rep["options"]
-        self.check(b, o, "summary", "Сводка: плашки категорий и таблица всех подразделов"
-                   ).grid(row=r0 + 1, column=0, columnspan=2, sticky="w")
-        self.check(b, o, "checklist", "«Что исправить»: чек-лист с флажками в конце"
-                   ).grid(row=r0 + 2, column=0, columnspan=2, sticky="w")
-        self.check(b, o, "recheck", "Строка «Повторное ревью: [дата] · Ревьюер: [ФИО]» под чек-листом"
-                   ).grid(row=r0 + 3, column=0, columnspan=2, sticky="w")
-        ttk.Label(b, text="Дальше: «+ Раздел», затем «+ Подраздел». Порядок — кнопками ↑ ↓, номера 1.1, 1.2… "
-                          "считаются сами.", style="Muted.TLabel", wraplength=480
-                  ).grid(row=r0 + 4, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        for k, (key, text, hlp) in enumerate((
+                ("summary", "Сводка: плашки категорий и таблица всех подразделов", SUMMARY_HELP),
+                ("checklist", "«Что исправить»: чек-лист с флажками в конце", CHECKLIST_HELP),
+                ("recheck", "«Повторное ревью»: дата и ревьюер под чек-листом", RECHECK_HELP)), 1):
+            row = ttk.Frame(b, style="Card.TFrame")
+            row.grid(row=r0 + k, column=0, columnspan=2, sticky="w")
+            self.check(row, o, key, text).pack(side="left")
+            self.help_icon(row, hlp).pack(side="left", padx=(6, 0))
+
+    def title_help(self, parent, text, hlp):
+        """Заголовок группы со значком «?»."""
+        row = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(row, text=text, style="CardTitle.TLabel").pack(side="left")
+        self.help_icon(row, hlp).pack(side="left", padx=(6, 0))
+        return row
 
     # ---------- раздел ----------
     def edit_section(self, i):

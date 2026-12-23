@@ -8,6 +8,8 @@
 коммерческий и на компьютерах команды не установлен, поэтому в окне Segoe UI (есть в любой Windows).
 """
 
+import math
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -46,7 +48,8 @@ def apply_style(root, asset):
     for name in ("help", "mic", "header_stripes", "check_off", "check_hover", "check_on", "check_on_hover",
                  "check_disabled", "check_disabled_on", "copper_none", "copper_open", "copper_all",
                  "report_preview", "proto_lut", "proto_film", "proto_positive", "proto_top", "proto_bottom",
-                 "proto_both", "proto_cu", "proto_mask", "proto_ruler", "proto_drill", "proto_marks", "proto_flip_off", "proto_flip_on"):
+                 "proto_both", "proto_cu", "proto_mask", "proto_ruler", "proto_drill", "proto_marks", "proto_flip_off", "proto_flip_on",
+                 "report_opt_summary", "report_opt_checklist", "report_opt_recheck"):
         try:
             IMAGES[name] = tk.PhotoImage(master=root, file=asset(name + ".png"))
         except tk.TclError:
@@ -85,6 +88,13 @@ def apply_style(root, asset):
     s.map("Accent.TButton",
           background=[("disabled", "#F5D9AE"), ("pressed", "#D9861C"), ("active", c["orange_dark"])],
           foreground=[("disabled", "white")], bordercolor=[("active", c["orange_dark"])])
+
+    # остановка выгрузки: красная, пока есть что останавливать, иначе бледная
+    s.configure("Stop.TButton", background=c["red"], foreground="white", bordercolor=c["red"],
+                lightcolor=c["red"], darkcolor=c["red"], font=(FONT, 10, "bold"))
+    s.map("Stop.TButton", background=[("disabled", "#F6DEDE"), ("pressed", "#A31F1F"), ("active", "#B72626")],
+          foreground=[("disabled", "#D9A5A5")], bordercolor=[("disabled", "#EBC9C9"), ("active", "#B72626")],
+          lightcolor=[("disabled", "#F6DEDE")], darkcolor=[("disabled", "#F6DEDE")])
 
     # таблица плат: синяя шапка, мягкое выделение
     s.configure("Treeview", background=c["card"], fieldbackground=c["card"], foreground=c["text"],
@@ -264,16 +274,72 @@ class ScrollArea(tk.Frame):
             self.canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
 
 
+def animate(widget, ms, step, done=None):
+    """Плавное изменение: step(доля 0..1 с замедлением к концу) по таймеру окна. Рисует сама программа,
+    поэтому настройка Windows «Показывать анимацию» не влияет. Кадры считаются от времени: медленный
+    компьютер покажет их меньше, но закончит вовремя. Время идёт с первого кадра, а не с вызова: окну
+    может быть нужно сначала перестроиться. Возвращает функцию «остановить»."""
+    state = {"job": None, "t0": None}
+
+    def tick():
+        state["job"] = None
+        if not widget.winfo_exists():
+            return
+        now = time.perf_counter()
+        state["t0"] = state["t0"] or now
+        t = min(1.0, (now - state["t0"]) * 1000 / ms)
+        step(1 - (1 - t) ** 3)
+        if t < 1.0:
+            state["job"] = widget.after(8, tick)
+        elif done:
+            done()
+
+    def stop():
+        if state["job"]:
+            widget.after_cancel(state["job"])
+            state["job"] = None
+    state["job"] = widget.after(10, tick)
+    return stop
+
+
+def chevron_images(master, size=24, steps=8):
+    """Кнопка-стрелка подпунктов: скруглённый квадрат с «галочкой», повёрнутой от «вправо» до «вниз».
+    -> {(курсор на кнопке, шаг поворота): PhotoImage}. Рисуется вчетверо крупнее и сглаживается."""
+    from PIL import Image, ImageDraw, ImageTk
+    k, out = 4, {}
+    n = size * k
+    for hover in (False, True):
+        for s in range(steps + 1):
+            im = Image.new("RGBA", (n, n), (255, 255, 255, 0))
+            d = ImageDraw.Draw(im)
+            d.rounded_rectangle((k, k, n - k - 1, n - k - 1), radius=6 * k, width=k,
+                                fill=(248, 168, 55, 255) if hover else (255, 255, 255, 38),
+                                outline=(248, 168, 55, 255) if hover else (255, 255, 255, 95))
+            a = math.radians(90 * s / steps)
+            pts = [(-2.0, -4.0), (2.2, 0.0), (-2.0, 4.0)]
+            pts = [(n / 2 + (x * math.cos(a) - y * math.sin(a)) * k, n / 2 + (x * math.sin(a) + y * math.cos(a)) * k)
+                   for x, y in pts]
+            color = (18, 78, 128, 255) if hover else (255, 255, 255, 255)
+            d.line(pts, fill=color, width=2 * k, joint="curve")
+            for x, y in (pts[0], pts[2]):
+                d.ellipse((x - k, y - k, x + k, y + k), fill=color)
+            out[hover, s] = ImageTk.PhotoImage(im.resize((size, size), Image.LANCZOS), master=master)
+    return out
+
+
 class NavBar(tk.Frame):
     """Левая панель с разделами программы (тёмно-синяя, как шапка). Выбранный пункт — светлее и с
     оранжевой полосой слева. on_select(ключ) вызывается при щелчке по другому пункту.
-    У раздела могут быть подпункты (add_sub): у раздела справа стрелка ▸/▾, подпункты выдвигаются
-    под ним. on_toggle(ключ, раскрыт) — чтобы запомнить, какие разделы раскрыты."""
+    У раздела могут быть подпункты (add_sub) — выпадающий список: справа у раздела кнопка-стрелка,
+    подпункты плавно выезжают под ним на более тёмном фоне. Щелчок по самому разделу тоже раскрывает
+    список, повторный — сворачивает. on_toggle(ключ, раскрыт) — чтобы запомнить, какие раскрыты."""
+    SUB = "#0D3C63"          # фон выпадающего списка
+    STEPS = 8                # кадров поворота стрелки
     BG = "#124E80"           # чуть темнее синего шапки, чтобы панель отделялась
     ACTIVE = "#1B6FB0"
     HOVER = "#165E98"
 
-    def __init__(self, parent, on_select, width=176, on_toggle=None):
+    def __init__(self, parent, on_select, width=204, on_toggle=None):
         super().__init__(parent, bg=self.BG, width=width)
         self.pack_propagate(False)
         self.on_select = on_select
@@ -282,7 +348,10 @@ class NavBar(tk.Frame):
         self.rows = {}           # ключ -> строка (Frame)
         self.subs = {}           # раздел -> [подпункты]
         self.parent_of = {}      # подпункт -> раздел
-        self.arrows = {}         # раздел -> стрелка (Label)
+        self.arrows = {}         # раздел -> кнопка-стрелка (Label)
+        self.boxes = {}          # раздел -> рамка выпадающего списка (Frame)
+        self.stops = {}          # раздел -> остановить идущую анимацию
+        self.turn = {}           # раздел -> шаг поворота стрелки
         self.expanded = {}
         self.last = None         # последний добавленный раздел — к нему идут add_sub
         self.current = None
@@ -291,7 +360,8 @@ class NavBar(tk.Frame):
     def add_button(self, command):
         """Кнопка внизу панели (обновление программы). Вызывать до add: тогда в низком окне место
         остаётся за ней. Вид и текст — set_button."""
-        self.button = tk.Label(self, font=(FONT, 9, "bold"), pady=8)
+        self.button = tk.Label(self, font=(FONT, 9, "bold"), pady=7, highlightthickness=2,
+                               highlightbackground=BRT["orange"], highlightcolor=BRT["orange"])
         self.button.pack(side="bottom", fill="x", padx=10, pady=10)
         self.button.bind("<ButtonRelease-1>", lambda e: command())
 
@@ -303,7 +373,7 @@ class NavBar(tk.Frame):
 
     def _bind(self, key, parts):
         for w in parts:
-            w.bind("<Button-1>", lambda e, k=key: self.select(k, notify=True))
+            w.bind("<Button-1>", lambda e, k=key: self._click(k))
             w.bind("<Enter>", lambda e, k=key: self._paint(k, hover=True))
             w.bind("<Leave>", lambda e, k=key: self._paint(k))
 
@@ -325,75 +395,119 @@ class NavBar(tk.Frame):
         self._bind(key, parts)
 
     def add_sub(self, key, title, subtitle):
-        """Подпункт под последним разделом: с отступом и мельче — видно, что он внутри раздела.
-        По умолчанию скрыт: раскрывается стрелкой у раздела (expand)."""
+        """Подпункт в выпадающем списке последнего раздела. По умолчанию список свёрнут."""
         parent = self.last
-        row = tk.Frame(self, bg=self.BG, cursor="hand2")
-        bar = tk.Frame(row, width=4, bg=self.BG)
+        if parent not in self.subs:
+            self._make_list(parent)
+        row = tk.Frame(self.boxes[parent], bg=self.SUB, cursor="hand2")
+        row.pack(fill="x")
+        bar = tk.Frame(row, width=4, bg=self.SUB)
         bar.pack(side="left", fill="y")
-        txt = tk.Frame(row, bg=self.BG)
-        txt.pack(side="left", fill="x", padx=(30, 8), pady=6)
-        t = tk.Label(txt, text="↳ " + title, bg=self.BG, fg="white", font=(FONT, 10, "bold"), anchor="w")
+        txt = tk.Frame(row, bg=self.SUB)
+        txt.pack(side="left", fill="x", padx=(26, 8), pady=7)
+        t = tk.Label(txt, text=title, bg=self.SUB, fg="white", font=(FONT, 10, "bold"), anchor="w")
         t.pack(fill="x")
-        s = tk.Label(txt, text=subtitle, bg=self.BG, fg="#B9D3EA", font=(FONT, 8), anchor="w")
-        s.pack(fill="x", padx=(16, 0))
+        s = tk.Label(txt, text=subtitle, bg=self.SUB, fg="#B9D3EA", font=(FONT, 8), anchor="w")
+        s.pack(fill="x")
         parts = (row, txt, t, s)
         self.items[key] = (parts, bar)
         self.rows[key] = row
         self.parent_of[key] = parent
-        self._bind(key, parts)
-        if parent not in self.subs:
-            self.subs[parent] = []
-            self.expanded[parent] = False
-            # стрелка справа у раздела: щелчок по ней раскрывает, а не выбирает раздел
-            prow = self.rows[parent]
-            arrow = tk.Label(prow, text="▸", bg=self.BG, fg="#B9D3EA", font=(FONT, 12), cursor="hand2",
-                             padx=10)
-            arrow.pack(side="right", fill="y")
-            arrow.bind("<Button-1>", lambda e, k=parent: self.toggle(k) or "break")
-            arrow.bind("<Enter>", lambda e, a=arrow: a.configure(fg="white"))
-            arrow.bind("<Leave>", lambda e, a=arrow: a.configure(fg="#B9D3EA"))
-            self.arrows[parent] = arrow
-            parts_p, bar_p = self.items[parent]
-            self.items[parent] = (parts_p + (arrow,), bar_p)
         self.subs[parent].append(key)
+        self._bind(key, parts)
+
+    def _make_list(self, parent):
+        self.subs[parent] = []
+        self.expanded[parent] = False
+        self.turn[parent] = 0
+        box = tk.Frame(self, bg=self.SUB, height=1)
+        box.pack_propagate(False)                # высоту задаёт анимация, подпункты только обрезаются
+        self.boxes[parent] = box
+        if not hasattr(self, "chevrons"):
+            self.chevrons = chevron_images(self, steps=self.STEPS)
+        prow = self.rows[parent]
+        arrow = tk.Label(prow, image=self.chevrons[False, 0], bg=self.BG, bd=0, cursor="hand2")
+        arrow.pack(side="right", padx=(6, 10), before=self.items[parent][0][1])   # до текста: иначе он её сожмёт
+        arrow.hover = False
+        arrow.bind("<Button-1>", lambda e, k=parent: self.toggle(k) or "break")
+        arrow.bind("<Enter>", lambda e, k=parent: self._arrow(k, hover=True))
+        arrow.bind("<Leave>", lambda e, k=parent: self._arrow(k, hover=False))
+        self.arrows[parent] = arrow
+        parts_p, bar_p = self.items[parent]
+        self.items[parent] = (parts_p + (arrow,), bar_p)
+
+    def _arrow(self, key, turn=None, hover=None):
+        a = self.arrows[key]
+        if hover is not None:
+            a.hover = hover
+            self._paint(key, hover=hover)        # строка раздела подсвечивается вместе с кнопкой
+        if turn is not None:
+            self.turn[key] = turn
+        a.configure(image=self.chevrons[a.hover, self.turn[key]])
 
     def expand(self, key, on=True, notify=False):
-        """Показать или спрятать подпункты раздела key."""
+        """Развернуть или свернуть список подпунктов раздела key (плавно, если панель на экране)."""
         if key not in self.subs or self.expanded[key] == on:
             return
-        # подпункт открыт — раздел не сворачивается (иначе выбранный пункт пропадёт из меню)
-        if not on and self.current in self.subs[key]:
-            return
         self.expanded[key] = on
-        self.arrows[key].configure(text="▾" if on else "▸")
-        prev = self.rows[key]
-        for k in self.subs[key]:
+        if key in self.stops:
+            self.stops.pop(key)()
+        box = self.boxes[key]
+        full = sum(self.rows[k].winfo_reqheight() for k in self.subs[key])
+        h0 = box.winfo_height() if box.winfo_ismapped() else 0
+        t0, t1 = self.turn[key], self.STEPS if on else 0
+        if on and not box.winfo_manager():
+            box.configure(height=1)
+            box.pack(fill="x", after=self.rows[key])
+
+        def step(p):
+            box.configure(height=max(1, round(h0 + ((full if on else 0) - h0) * p)))
+            self._arrow(key, turn=round(t0 + (t1 - t0) * p))
+
+        def done():
+            self.stops.pop(key, None)
             if on:
-                self.rows[k].pack(fill="x", pady=(0, 1), after=prev)
-                prev = self.rows[k]
+                box.pack_propagate(True)         # дальше высота — по подпунктам (в том числе после смены шрифта)
             else:
-                self.rows[k].pack_forget()
+                box.pack_forget()
+        box.pack_propagate(False)
+        self._paint(key)
+        if self.winfo_viewable():
+            self.stops[key] = animate(self, 180, step, done)
+        else:
+            step(1.0)
+            done()
         if notify and self.on_toggle:
             self.on_toggle(key, on)
 
     def toggle(self, key):
         self.expand(key, not self.expanded.get(key), notify=True)
 
+    def _click(self, key):
+        if key in self.subs and key == self.current:
+            self.toggle(key)                     # щелчок по открытому разделу — свернуть или развернуть список
+            return
+        self.select(key, notify=True)
+        if self.current == key:                  # во время выгрузки раздел не меняется — и список не трогаем
+            self.expand(key, True, notify=True)
+
     def _paint(self, key, hover=False):
         parts, bar = self.items[key]
         active = key == self.current
-        bg = self.ACTIVE if active else (self.HOVER if hover else self.BG)
+        base = self.SUB if key in self.parent_of else self.BG
+        bg = self.ACTIVE if active else (self.HOVER if hover else base)
         for w in parts:
             w.configure(bg=bg)
-        bar.configure(bg=BRT["orange"] if active else bg)
+        # список свёрнут, а открыт его подпункт — оранжевая полоса у раздела
+        inside = self.current in self.subs.get(key, ()) and not self.expanded[key]
+        bar.configure(bg=BRT["orange"] if active or inside else bg)
 
     def select(self, key, notify=False):
         if key == self.current:
             return
+        self.current = key
         if key in self.parent_of:                # подпункт выбран (в том числе из last.json) — раскрыть раздел
             self.expand(self.parent_of[key], True, notify=True)
-        self.current = key
         for k in self.items:
             self._paint(k)
         if notify:

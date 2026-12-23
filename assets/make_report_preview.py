@@ -4,7 +4,8 @@
 выглядит в готовом Word-файле. Собирается через сам report.py, PDF — через Word, растр — PyMuPDF.
 
 Нужны: установленный Microsoft Word, Python с Pillow и PyMuPDF (pip install pymupdf).
-Запуск из папки assets:  py make_report_preview.py   ->  report_preview.png
+Запуск из папки assets:  py make_report_preview.py   ->  report_preview.png и report_opt_*.png (подсказки
+у галочек «Сводка», «Что исправить», «Повторное ревью»)
 """
 
 import os
@@ -90,5 +91,45 @@ def main():
     print(path, out.size)
 
 
+def options():
+    """report_opt_*.png — как выглядят сводка, чек-лист и строка повторного ревью (условный отчёт)."""
+    tmp = tempfile.mkdtemp()
+    rep = R.new_report()
+    rep["cover"]["title"] = "Пример"
+    rep["options"] = {"summary": True, "checklist": True, "recheck": True}
+
+    def item(title, cat):
+        return {"title": title, "category": cat, "blocks": []}
+    rep["sections"] = [
+        {"title": "Схемотехника", "summary": "", "new_page": False, "items": [
+            item("Нет защиты от переполюсовки", "critical"), item("Подписать разъёмы на схеме", "recommend"),
+            item("Зачем два стабилизатора?", "question")]},
+        {"title": "Печатная плата", "summary": "", "new_page": False, "items": [
+            item("Расширить дорожки питания", "important"), item("Удачная расстановка разъёмов", "approved")]}]
+    docx, pdf = os.path.join(tmp, "o.docx"), os.path.join(tmp, "o.pdf")
+    R.write_docx(docx, rep, R.Images(), lambda n: os.path.join(HERE, n))
+    err = R.to_pdf(docx, pdf)
+    if err:
+        sys.exit(err)
+    doc = pymupdf.open(pdf)
+    zoom = 3.0
+
+    def shot(name, page, first, last, pad, width):
+        """Полоса листа от текста first до последнего вхождения last."""
+        y0 = page.search_for(first)[0].y0 - 1
+        y1 = max(q.y1 for q in page.search_for(last)) + pad
+        clip = pymupdf.Rect(48, y0, page.rect.width - 48, y1)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip)
+        im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
+        im.save(os.path.join(HERE, name), optimize=True)
+        print(name, im.size)
+    shot("report_opt_summary.png", doc[1], "Сводка", "Удачная", 12, 560)
+    last = doc[len(doc) - 1]
+    shot("report_opt_checklist.png", last, "Что исправить", "Подписать", 14, 560)
+    shot("report_opt_recheck.png", last, "Зачем", "Повторное ревью", 10, 560)
+
+
 if __name__ == "__main__":
     main()
+    options()
