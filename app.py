@@ -29,7 +29,7 @@ import ui_style
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.5"
+APP_VERSION = "2.5.1"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -2042,8 +2042,9 @@ class App(tk.Tk):
             self.bar.step(1)
         elif state == "done":
             th = info["thickness_mm"]
-            self.set_row(i, status="готово", thick="%.2f мм" % th,
-                         tag="bad" if self.thickness_bad(th) else "ok")
+            warn = bool(info.get("warnings"))
+            self.set_row(i, status="проверьте" if warn else "готово", thick="%.2f мм" % th,
+                         tag="bad" if self.thickness_bad(th) else "warn" if warn else "ok")
             self.bar.step(1)
         elif state == "error":
             self.set_row(i, status="ошибка", tag="bad")
@@ -2160,6 +2161,9 @@ class App(tk.Tk):
             tk.Label(body, text="Толщина платы: %.2f мм" % th, bg=BRT["card"],
                      fg=BRT["red"] if bad else BRT["green"],
                      font=(F, 9, "bold")).pack(anchor="w", pady=(2, 0))
+            for w in r.get("warnings", []):
+                tk.Label(body, fg="#b35c00", bg=BRT["card"], justify="left", wraplength=540, anchor="w",
+                         font=(F, 9, "bold"), text="Внимание: " + w).pack(anchor="w", pady=(2, 0))
         purchase = next((r["purchase"] for r in results if r and r.get("purchase")), None)
         if purchase:
             tk.Frame(body, height=1, bg=BRT["line"]).pack(fill="x", pady=8)

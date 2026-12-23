@@ -496,6 +496,44 @@ def fuse_part(bodies, cols):
     return out, ncols
 
 
+IMPRINT_FUZZY = 1e-3                 # мм: допуск впечатывания, расхождения контуров мельче сливаются
+
+
+def drop_slits(face):
+    """Убрать из грани внутренние контуры почти нулевой ширины (два совпавших ребра).
+    Такие «щели» остаются в меди после объединения фигур Gerber. BRepCheck считает грань корректной,
+    но после впечатывания рёбра щели не сшиты и всё тело платы становится незамкнутым (EPS_2027)."""
+    from OCP.ShapeAnalysis import ShapeAnalysis
+    from OCP.ShapeBuild import ShapeBuild_ReShape
+    outer = BRepTools.OuterWire_s(face)
+    bad = []
+    for w in _wires(face):
+        if w.IsSame(outer):
+            continue
+        g = GProp_GProps()
+        BRepGProp.LinearProperties_s(w, g)
+        # средняя ширина контура = 2 * площадь / периметр
+        if 2 * abs(ShapeAnalysis.ContourArea_s(w)) <= IMPRINT_FUZZY * g.Mass():
+            bad.append(w)
+    if not bad:
+        return face
+    ctx = ShapeBuild_ReShape()
+    for w in bad:
+        ctx.Remove(w)
+    return as_face(ctx.Apply(face))
+
+
+def solid_after_step(shape, path, post=None):
+    """Останется ли тело корректным телом после записи в STEP и чтения: одно тело, проверка без ошибок.
+    Проверять сам shape мало: микроскопические грани портятся только при округлении чисел в STEP.
+    post(path) — обработка файла перед чтением (то же округление, что и в результате)."""
+    write_step(shape, path)
+    if post:
+        post(path)
+    back = read_step(path)
+    return solids(back) == 1 and is_valid(back)
+
+
 def imprint(board, regions, base_rgb):
     """Цветные участки на поверхности платы одним телом.
     board — тело платы; regions — [(плоские грани на верхней/нижней грани платы, (r, g, b))] по
@@ -513,6 +551,7 @@ def imprint(board, regions, base_rgb):
     def healed(fs):
         out = []
         for f in fs:
+            f = drop_slits(f)
             if is_valid(f):
                 out.append(f)
                 continue
@@ -528,6 +567,8 @@ def imprint(board, regions, base_rgb):
     sp.SetArguments(_lst([board]))
     sp.SetTools(_lst(tools))
     sp.SetRunParallel(True)
+    # без допуска почти совпавшие контуры дают рёбра и грани в доли микрометра (портятся при записи STEP)
+    sp.SetFuzzyValue(IMPRINT_FUZZY)
     sp.Build()
     if not sp.IsDone():
         raise RuntimeError("imprint failed")

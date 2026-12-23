@@ -45,7 +45,7 @@ DEFAULTS = {
     "output_name": "{board}",       # основа имени; дописываются медь (_Cu-open, _Cu-all) и формат: _214.step ...
     "formats": ["214"],             # что выпускать: "214", "242", "prt"
     "silk_mode": "surface",         # шелкография и медь: "surface" — поверхность (в разы легче), "solid" — тело
-    "round_numbers": True,          # округлить числа в STEP до 1e-6 мм (~ -8 % размера)
+    "round_numbers": True,          # округлить числа в STEP до 1e-8 мм (~ -5 % размера)
     "nx_dir": "",                   # папка NX для PRT; пусто = найти автоматически
     "board_color": None,            # [r, g, b] 0..1 или None = как в Altium
     "thickness_check_mm": [1.5, 2.0],  # вне диапазона окно итога предупреждает красным
@@ -179,6 +179,10 @@ def surface(shape2d, z, facing_up):
 def via_holes(vias, z0, t):
     """Цилиндры отверстий via от z0 толщиной t (для выреза из тела платы)."""
     return [geo.extrude(geo.translate(geo.disk(x, y, h), 0, 0, z0), t) for x, y, h, _ in vias]
+
+
+class BoardBroken(RuntimeError):
+    """Тело платы после впечатывания слоёв некорректно: в CAD оно пропало бы или стало поверхностью."""
 
 
 def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
@@ -317,8 +321,16 @@ def build(step_path, gerber_dir, out_path, name, opt, log, vias=()):
                 add_layer("Silk_" + suffix, silk, z0, t, colors["Silk"], up, as_surface)
 
         if one:
-            build_one_body(step_path, board, regions, bb, tuple(board_rgb or altium_rgb or (0.0, 0.5, 0.0)),
-                           out_path, name, opt, log, tmp)
+            try:
+                build_one_body(step_path, board, regions, bb, tuple(board_rgb or altium_rgb or (0.0, 0.5, 0.0)),
+                               out_path, name, opt, log, tmp)
+            except BoardBroken as e:
+                # испорченную плату не отдаём: лучше тяжёлый файл с целой платой
+                w = ("Оптимизация не удалась (%s): файл собран без неё — плата целая, но тел больше, "
+                     "а начало координат как в Altium." % e)
+                log("  ВНИМАНИЕ: " + w)
+                res = build(step_path, gerber_dir, out_path, name, dict(opt, one_body=False), log, vias)
+                return dict(res, warnings=[w] + res.get("warnings", []))
             thickness = zt - zb
             log("Готово: %s (%.1f МБ), толщина платы %.2f мм"
                 % (out_path, os.path.getsize(out_path) / 1e6, thickness))
@@ -341,10 +353,16 @@ def build_one_body(step_path, board, regions, bb, board_rgb, out_path, name, opt
     одной деталью с цветом граней. Начало координат — угол платы снизу (opt["origin"] = "corner")."""
     regions = [(fs, rgb) for _, fs, rgb in sorted(regions, key=lambda r: r[0])]
     log("Плата одним телом: впечатывание %d контуров" % sum(len(fs) for fs, _ in regions))
-    solid, cols = geo.imprint(board, regions, board_rgb)
+    try:
+        solid, cols = geo.imprint(board, regions, board_rgb)
+    except Exception as e:
+        raise BoardBroken("впечатывание: %s" % e)
     log("  плата: %d граней" % len(cols))
-    if not geo.is_valid(solid):
-        log("  ВНИМАНИЕ: тело платы после впечатывания некорректно — CAD может открыть его поверхностью")
+    log("  проверка платы: запись в STEP и чтение обратно")
+    rounding = opt.get("round_numbers", True)
+    if not geo.solid_after_step(solid, os.path.join(tmp, "board_check.step"),
+                                lambda p: step_merge.StepFile(p).write(p, round_numbers=rounding)):
+        raise BoardBroken("тело платы после впечатывания некорректно")
     log("Компоненты: слияние тел каждой модели")
     doc, parts = geo.read_step_parts(step_path)
     comps, fused, failed = [], 0, 0
@@ -602,6 +620,7 @@ def run_production_batch(jobs, out, opt, log, status=lambda i, state, info=None:
                                                timeout=opt["altium_timeout_s"], log=blog, bom_path=comp_file)
             dest = production_dir(project, board, out)
             results[i] = gerber_prod.finish(src, dest, board, stack, blog)
+            results[i]["warnings"] = altium_export.read_health(work) + results[i]["warnings"]
             if comp_file:
                 try:
                     b = bom.make_board_bom(comp_file, project, dest, board, opt, blog)
@@ -683,6 +702,7 @@ def run_proto_batch(jobs, out, opt, log, status=lambda i, state, info=None: None
             status(i, "build")
             dest = proto_path(project, board, out, popt["tech"])
             results[i] = proto_pdf.build(src, dest, board, popt, blog)
+            results[i]["warnings"] = altium_export.read_health(work) + results[i]["warnings"]
             blog("Готово: " + dest)
             for w in results[i]["warnings"]:
                 blog("ВНИМАНИЕ: " + w)
@@ -752,6 +772,7 @@ def run_assembly_batch(jobs, out, opt, log, status=lambda i, state, info=None: N
                 jopt["board_color"] = colors[i]
             blog("Сборка HTML")
             data, warnings = assembly.build_data(src, step, asm_file, comp_file, project, board, jopt, blog)
+            warnings = altium_export.read_health(work) + warnings
             dest = assembly_path(project, board, out)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             assembly.write_html(data, dest)
@@ -787,13 +808,14 @@ def output_paths(out_dir, board, opt):
 
 def build_formats(step, gdir, out_dir, board, opt, log, work):
     """Собрать STEP AP214 и из него — выбранные форматы. Возвращает
-    {"paths": [пути], "thickness_mm": ...}."""
+    {"paths": [пути], "thickness_mm": ..., "warnings": [...]}."""
     targets = output_paths(out_dir, board, opt)
     if not targets:
         raise RuntimeError("Не выбран ни один формат")
     p214 = targets.get("214") or os.path.join(work, board + "_214.step")
     # via пишет скрипт Altium в папку выгрузки (work); при отладке через --step файла нет
     res = build(step, gdir, p214, board, opt, log, altium_export.read_vias(os.path.join(work, "vias.txt")))
+    warnings = altium_export.read_health(work) + res.get("warnings", [])
     paths = [p214] if "214" in targets else []
     if "242" in targets:
         step_merge.to_ap242(p214, targets["242"])
@@ -814,7 +836,7 @@ def build_formats(step, gdir, out_dir, board, opt, log, work):
                 paths.append(keep)
                 log("PRT не получился, сохранён STEP AP214: " + keep)
             raise RuntimeError("%s\n\nУже сохранено:\n%s" % (e, "\n".join(paths)))
-    return {"paths": paths, "thickness_mm": res["thickness_mm"]}
+    return {"paths": paths, "thickness_mm": res["thickness_mm"], "warnings": warnings}
 
 
 def main():
