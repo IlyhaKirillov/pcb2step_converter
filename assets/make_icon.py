@@ -8,6 +8,7 @@
   logo_header.png            — белый логотип для шапки окна;
   header_stripes.png         — наклонные полосы для шапки;
   help.png                   — значок «?» у пунктов окна;
+  mic.png                    — микрофон: голосовой ввод в разделе «Отчёты»;
   check_*.png                — галочки (обычная, при наведении, отмеченная, неактивные);
   wizard_large.bmp, wizard_small.bmp — картинки мастера установки.
 
@@ -135,6 +136,16 @@ def help_icon():
     return smooth(16, 16, paint)
 
 
+def mic_icon():
+    """Микрофон 18 x 18 голубым контуром: капсюль, дужка, ножка."""
+    def paint(d, k):
+        d.rounded_rectangle((6 * k, 1 * k, 12 * k, 10.5 * k), radius=3 * k, fill=BLUE)
+        d.arc((3.2 * k, 3.5 * k, 14.8 * k, 13.5 * k), 0, 180, fill=BLUE, width=round(1.6 * k))
+        d.line([(9 * k, 13 * k), (9 * k, 16 * k)], fill=BLUE, width=round(1.6 * k))
+        d.line([(5.8 * k, 16.2 * k), (12.2 * k, 16.2 * k)], fill=BLUE, width=round(1.6 * k))
+    return smooth(18, 18, paint)
+
+
 def main():
     out = lambda name: os.path.join(HERE, name)     # noqa: E731
 
@@ -168,6 +179,7 @@ def main():
 
     # ---- значки окна ----
     help_icon().save(out("help.png"))
+    mic_icon().save(out("mic.png"))
     for st in ("off", "hover", "on", "on_hover", "disabled", "disabled_on"):
         checkbox(st).save(out("check_%s.png" % st))
 

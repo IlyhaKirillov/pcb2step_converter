@@ -85,6 +85,10 @@ SIZE_AUTO_HELP = ("«Как на экране» — картинка в своё
                   "17 см. Маленький скриншот кнопки останется маленьким, большой скриншот окна ужмётся до ширины "
                   "страницы.")
 
+MIC_HELP = ("Надиктовать текст. Щёлкните — откроется голосовой ввод Windows (то же, что Win+H), текст появится там, "
+            "где стоит курсор. Ещё щелчок — остановить. Убрать окошко ввода — крестик в его углу или Esc.\n\n"
+            "Язык речи — это язык ввода Windows: для русского включите русскую раскладку. Нужен интернет: речь "
+            "распознаёт Microsoft. Термины и номера компонентов после диктовки проверяйте.")
 PREVIEW_HELP = ("Примерный вид документа: шрифты, цвета, оформление текста, плашки и рисунки в их настоящем "
                 "размере (под подписью — сколько сантиметров займёт рисунок). Обновляется сам, пока вы "
                 "набираете. Это приближение: где Word перенесёт страницу, здесь не видно — серые полосы "
@@ -328,6 +332,13 @@ WM_DROPFILES = 0x0233
 GWLP_WNDPROC = -4
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+def press_win_h():
+    """Нажать Win+H — окно голосового ввода Windows. Распознаёт Windows, программа только открывает окно."""
+    key = ctypes.windll.user32.keybd_event
+    for vk, flags in ((0x5B, 0), (0x48, 0), (0x48, 2), (0x5B, 2)):      # Win, H; 2 — отпустить
+        key(vk, 0, flags, 0)
 
 
 class FileDrop:
@@ -998,6 +1009,32 @@ class ReportEditor(ttk.Frame):
     def row_label(self, parent, row, text):
         ttk.Label(parent, text=text, style="Card.TLabel").grid(row=row, column=0, sticky="nw", padx=(0, 10), pady=4)
 
+    def mic(self, parent, field, bg=None, text=""):
+        """Кнопка «микрофон» для поля field() (функция: кнопка бывает создана раньше поля)."""
+        b = self.help_icon(parent, MIC_HELP, bg=bg)
+        if ui_style.image("mic"):
+            b.configure(image=ui_style.image("mic"), cursor="hand2", text=text, compound="left",
+                        fg=BRT["blue"], font=(FONT, 9), padx=2)
+
+        def click(_e):
+            b.tooltip._hide()
+            w = field()
+            w.focus_set()
+            w.see("insert") if isinstance(w, tk.Text) else w.xview("insert")
+            # фокус должен дойти до поля раньше, чем Windows откроет ввод
+            self.after(80, lambda: press_win_h() if self.focus_get() is w else None)
+        b.bind("<ButtonRelease-1>", click)
+        return b
+
+    def entry_mic(self, parent, d, key, on_change=None, bg=None):
+        """Строка ввода с микрофоном справа."""
+        row = tk.Frame(parent, bg=bg or BRT["card"])
+        row.columnconfigure(0, weight=1)
+        e = self.entry(row, d, key, on_change=on_change)
+        e.grid(row=0, column=0, sticky="ew")
+        self.mic(row, lambda: e, bg=bg).grid(row=0, column=1, padx=(6, 0))
+        return row
+
     def entry(self, parent, d, key, on_change=None, width=None):
         v = tk.StringVar(value=d.get(key, ""))
         e = ttk.Entry(parent, textvariable=v, width=width or 20)
@@ -1130,14 +1167,16 @@ class ReportEditor(ttk.Frame):
         sec = self.rep["sections"][i]
         b = self.clear_editor("Раздел %d" % (i + 1))
         self.row_label(b, 0, "Название:")
-        self.entry(b, sec, "title", on_change=self.update_labels).grid(row=0, column=1, sticky="ew", pady=4)
+        self.entry_mic(b, sec, "title", on_change=self.update_labels).grid(row=0, column=1, sticky="ew", pady=4)
         self.row_label(b, 1, "Итог:")
-        self.text(b, sec, "summary", height=3, md=True).grid(row=1, column=1, sticky="ew", pady=4)
+        summary = self.text(b, sec, "summary", height=3, md=True)
+        summary.grid(row=1, column=1, sticky="ew", pady=4)
         hrow = ttk.Frame(b, style="Card.TFrame")
         hrow.grid(row=2, column=1, sticky="w")
         ttk.Label(hrow, text="Необязательно: голубая плашка «Итог: …» под названием раздела. Оформление текста",
                   style="Muted.TLabel").pack(side="left")
         self.help_icon(hrow, [md_help]).pack(side="left", padx=(4, 0))
+        self.mic(hrow, lambda: summary, text="Диктовать").pack(side="left", padx=(12, 0))
         self.check(b, sec, "new_page", "Начинать раздел с новой страницы").grid(row=3, column=1, sticky="w",
                                                                                 pady=(10, 0))
         ttk.Label(b, text="Подразделов в разделе: %d. Добавить — «+ Подраздел»." % len(sec["items"]),
@@ -1149,7 +1188,7 @@ class ReportEditor(ttk.Frame):
         it = sec["items"][ii]
         b = self.clear_editor("Подраздел %d.%d" % (si + 1, ii + 1))
         self.row_label(b, 0, "Заголовок:")
-        self.entry(b, it, "title", on_change=self.update_labels).grid(row=0, column=1, sticky="ew", pady=4)
+        self.entry_mic(b, it, "title", on_change=self.update_labels).grid(row=0, column=1, sticky="ew", pady=4)
         lf = ttk.Frame(b, style="Card.TFrame")
         lf.grid(row=1, column=0, sticky="nw", padx=(0, 10), pady=4)
         ttk.Label(lf, text="Категория:", style="Card.TLabel").pack(side="left")
@@ -1268,6 +1307,7 @@ class ReportEditor(ttk.Frame):
         name.pack(side="left")
         if blk["type"] in ("text", "note"):
             self.help_icon(head, [md_help], bg="#F7FAFD").pack(side="left", padx=(6, 0))
+            self.mic(head, lambda: field, bg="#F7FAFD", text="Диктовать").pack(side="left", padx=(12, 0))
         for w in (head, grip, name):                  # тащить блок можно за всю строку заголовка
             w.bind("<ButtonPress-1>", lambda e: self.block_press(k, e))
             w.bind("<B1-Motion>", self.block_motion)
@@ -1290,14 +1330,15 @@ class ReportEditor(ttk.Frame):
 
         t = blk["type"]
         if t == "text":
-            self.text(inner, blk, "text", height=5, md=True).grid(row=1, column=0, columnspan=2, sticky="ew")
+            field = self.text(inner, blk, "text", height=5, md=True)
+            field.grid(row=1, column=0, columnspan=2, sticky="ew")
         elif t == "image":
             self.image_slot(inner, blk, "img").grid(row=1, column=0, rowspan=3, sticky="nw", padx=(0, 12))
             side = tk.Frame(inner, bg="#F7FAFD")
             side.grid(row=1, column=1, sticky="new")
             side.columnconfigure(0, weight=1)
             tk.Label(side, text="Подпись (после «Рисунок N —»):", bg="#F7FAFD").grid(row=0, column=0, sticky="w")
-            self.entry(side, blk, "caption").grid(row=1, column=0, sticky="ew", pady=(2, 8))
+            self.entry_mic(side, blk, "caption", bg="#F7FAFD").grid(row=1, column=0, sticky="ew", pady=(2, 8))
             tk.Label(side, text="Размер в документе:", bg="#F7FAFD").grid(row=2, column=0, sticky="w")
             srow = tk.Frame(side, bg="#F7FAFD")
             srow.grid(row=3, column=0, sticky="w", pady=2)
@@ -1347,7 +1388,8 @@ class ReportEditor(ttk.Frame):
                 self.touch()
             v.trace_add("write", label_changed)
             ttk.Entry(row, textvariable=v, width=16).pack(side="left", padx=6)
-            self.text(inner, blk, "text", height=3, md=True).grid(row=2, column=0, columnspan=2, sticky="ew")
+            field = self.text(inner, blk, "text", height=3, md=True)
+            field.grid(row=2, column=0, columnspan=2, sticky="ew")
         return f
 
     # ---------- картинки ----------
