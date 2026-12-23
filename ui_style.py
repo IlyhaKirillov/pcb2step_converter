@@ -43,7 +43,7 @@ def apply_style(root, asset):
     """Тема ttk «clam», перекрашенная в цвета BRT. Вызывать до создания виджетов.
     asset(имя_файла) -> путь к файлу в папке assets."""
     c = BRT
-    for name in ("help", "header_stripes", "check_off", "check_hover", "check_on", "check_on_hover",
+    for name in ("help", "mic", "header_stripes", "check_off", "check_hover", "check_on", "check_on_hover",
                  "check_disabled", "check_disabled_on", "copper_none", "copper_open", "copper_all",
                  "report_preview", "proto_lut", "proto_film", "proto_positive", "proto_top", "proto_bottom",
                  "proto_both", "proto_cu", "proto_mask", "proto_ruler", "proto_drill", "proto_marks", "proto_flip_off", "proto_flip_on"):
