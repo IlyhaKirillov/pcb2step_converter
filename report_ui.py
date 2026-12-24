@@ -26,6 +26,7 @@ import report
 import report_md
 import report_view
 import ui_style
+import voice_ui
 from ui_style import BRT, FONT
 
 CAT_NAMES = [name for _, name, *_ in report.CATEGORIES]
@@ -85,10 +86,6 @@ SIZE_AUTO_HELP = ("«Как на экране» — картинка в своё
                   "17 см. Маленький скриншот кнопки останется маленьким, большой скриншот окна ужмётся до ширины "
                   "страницы.")
 
-MIC_HELP = ("Надиктовать текст. Щёлкните — откроется голосовой ввод Windows (то же, что Win+H), текст появится там, "
-            "где стоит курсор. Ещё щелчок — остановить. Убрать окошко ввода — крестик в его углу или Esc.\n\n"
-            "Язык речи — это язык ввода Windows: для русского включите русскую раскладку. Нужен интернет: речь "
-            "распознаёт Microsoft. Термины и номера компонентов после диктовки проверяйте.")
 PREVIEW_HELP = ("Документ по листам A4: видно, что на какой лист попадёт и сколько места останется. У подписи "
                 "рисунка оранжевым — его размер в сантиметрах (в сам документ эта надпись не попадает). Обновляется "
                 "сам, пока вы набираете. Ширину меняйте перегородкой слева: листы подстроятся.\n\n"
@@ -686,7 +683,7 @@ class ReportEditor(ttk.Frame):
         c_ed, ie = ui_style.card(paned, " ")
         paned.add(c_ed, minsize=420, stretch="always")
         self.ed_title = ie.head.winfo_children()[0]
-        self.btn_preview = ttk.Button(ie.head, style="Small.TButton", command=self.toggle_preview)
+        self.btn_preview = ttk.Button(ie.head, text="Предпросмотр", style="Small.TButton", command=self.toggle_preview)
         self.btn_preview.pack(side="right")
         self.scroll = ui_style.ScrollArea(ie)
         self.scroll.pack(fill="both", expand=True)
@@ -712,6 +709,7 @@ class ReportEditor(ttk.Frame):
         self.pv_on = False
         self.pv_stop = None                  # остановить идущую анимацию открытия
 
+        self.voice = voice_ui.Dictation(self, app, last, asset("voice_package.json"), press_win_h)
         self.drop = FileDrop(app)
         top = app.winfo_toplevel()
         top.bind("<Control-KeyPress>", self.on_ctrl_key, add="+")
@@ -909,7 +907,8 @@ class ReportEditor(ttk.Frame):
             self.pv_width = self.c_pv.winfo_width()
         return {"report_path": self.path, "report_pdf": self.v_pdf.get(), "report_open": self.v_open.get(),
                 "report_dir": self.report_dir, "report_preview": self.pv_on or self.pv_wait, "report_preview_w": self.pv_width,
-                "report_preview_apart": self.pv_apart, "report_preview_geometry": self.pv_geometry}
+                "report_preview_apart": self.pv_apart, "report_preview_geometry": self.pv_geometry,
+                **self.voice.settings()}
 
     def confirm_discard(self):
         """Перед «Новый», «Открыть» и закрытием: True — можно продолжать."""
@@ -1200,19 +1199,16 @@ class ReportEditor(ttk.Frame):
 
     def mic(self, parent, field, bg=None, text=""):
         """Кнопка «микрофон» для поля field() (функция: кнопка бывает создана раньше поля)."""
-        b = self.help_icon(parent, MIC_HELP, bg=bg)
+        b = self.help_icon(parent, voice_ui.HELP, bg=bg)
         if ui_style.image("mic"):
             b.configure(image=ui_style.image("mic"), cursor="hand2", text=text, compound="left",
                         fg=BRT["blue"], font=(FONT, 9), padx=2)
 
         def click(_e):
             b.tooltip._hide()
-            w = field()
-            w.focus_set()
-            w.see("insert") if isinstance(w, tk.Text) else w.xview("insert")
-            # фокус должен дойти до поля раньше, чем Windows откроет ввод
-            self.after(80, lambda: press_win_h() if self.focus_get() is w else None)
+            self.voice.click(b, field)
         b.bind("<ButtonRelease-1>", click)
+        b.bind("<ButtonRelease-3>", lambda e: (b.tooltip._hide(), self.voice.menu(e, field)))
         return b
 
     def entry_mic(self, parent, d, key, on_change=None, bg=None):
