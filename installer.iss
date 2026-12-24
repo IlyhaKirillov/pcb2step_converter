@@ -67,6 +67,10 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 ; обновление по кнопке в программе: новая версия открывается сама
 Filename: "{app}\{#AppExe}"; Parameters: "--updated"; Flags: nowait; Check: IsUpdate
 
+[UninstallDelete]
+; скачанный голосовой ввод (voice.py); при обновлении раздел не выполняется, пакет остаётся
+Type: filesandordirs; Name: "{localappdata}\pcb_step_plus\voice"
+
 [Code]
 // Обновление из программы (updater.py, launch): /UPDATEPID — процесс, закрытия которого ждём,
 // /UPDATEREADY — файл-сигнал «установщик запустился», после него программа закрывается.

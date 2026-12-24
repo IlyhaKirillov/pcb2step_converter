@@ -31,7 +31,7 @@ import updater
 from ui_style import BRT
 
 APP_TITLE = "PCB 2 STEP Converter"
-APP_VERSION = "2.8"
+APP_VERSION = "2.9"
 
 # Типовые цвета паяльной маски (RGB 0..1). Значения подобраны на глаз, не по стандарту.
 # режимы меди (core.COPPER_MODES) -> подписи в окне
@@ -1038,6 +1038,7 @@ class App(tk.Tk):
             save_last(d)
         except Exception:
             pass                             # размеры не запомнились — не мешать закрытию
+        self.report.voice.close()
         altium_export.CANCEL.set()           # Altium и NX этой выгрузки не оставлять висеть
         self.destroy()
 
