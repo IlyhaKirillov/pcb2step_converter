@@ -465,7 +465,8 @@ def rep_bbox(sf, rep_id):
 def dedupe_styles(path, out_path, round_numbers=True):
     """Одна цепочка стиля на цвет (v2.1, «одно тело»): OpenCASCADE пишет на каждый STYLED_ITEM
     свою цепочку PRESENTATION_STYLE_ASSIGNMENT -> ... -> COLOUR_RGB (7 сущностей). Все STYLED_ITEM
-    одного цвета переводятся на одну цепочку, лишние удаляются. Возвращает число цветов."""
+    одного цвета переводятся на одну цепочку, лишние удаляются.
+    Возвращает (число цветов, число граней без цвета: в NX они были бы серыми)."""
     sf = StepFile(path)
     ents = sf.ents
 
@@ -493,5 +494,7 @@ def dedupe_styles(path, out_path, round_numbers=True):
         sf.remove_unreferenced({"SURFACE_STYLE_USAGE", "SURFACE_SIDE_STYLE", "SURFACE_STYLE_FILL_AREA",
                                 "FILL_AREA_STYLE", "FILL_AREA_STYLE_COLOUR", "COLOUR_RGB",
                                 "PRESENTATION_STYLE_ASSIGNMENT", "DRAUGHTING_PRE_DEFINED_COLOUR"})
+    styled = {refs(ents[i])[-1] for i in sf.of_type("STYLED_ITEM")}
+    bare = sum(i not in styled for i in sf.of_type("ADVANCED_FACE"))
     sf.write(out_path, round_numbers=round_numbers)
-    return len(chain)
+    return len(chain), bare

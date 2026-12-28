@@ -358,6 +358,8 @@ def build_one_body(step_path, board, regions, bb, board_rgb, out_path, name, opt
     except Exception as e:
         raise BoardBroken("впечатывание: %s" % e)
     log("  плата: %d граней" % len(cols))
+    if geo.shortest_edge(solid) < 2e-5:              # точность NX — 1e-5 мм: такая плата в NX не рисуется
+        raise BoardBroken("в контурах остались рёбра короче точности NX")
     log("  проверка платы: запись в STEP и чтение обратно")
     rounding = opt.get("round_numbers", True)
     if not geo.solid_after_step(solid, os.path.join(tmp, "board_check.step"),
@@ -389,8 +391,10 @@ def build_one_body(step_path, board, regions, bb, board_rgb, out_path, name, opt
     log("Запись STEP")
     geo.write_step_parts(raw, [([solid], cols)] + comps, name, offset)
     del doc
-    n = step_merge.dedupe_styles(raw, out_path, round_numbers=opt.get("round_numbers", True))
+    n, bare = step_merge.dedupe_styles(raw, out_path, round_numbers=opt.get("round_numbers", True))
     log("  цветов: %d" % n)
+    if bare:
+        log("  ВНИМАНИЕ: граней без цвета: %d — в CAD они будут серыми" % bare)
 
 
 def _altium_exe(opt):
