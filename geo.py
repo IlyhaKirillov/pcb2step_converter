@@ -620,7 +620,61 @@ def imprint(board, regions, base_rgb):
                 new.Add(g)
                 ncol[new.FindIndex(g)] = c
     res = _sub(u.Shape(), TopAbs_SOLID)[0]
-    return res, [ncol.get(new.FindIndex(f)) or base_rgb for f in faces(res)]
+    return tidy_for_step(res, [ncol.get(new.FindIndex(f)) or base_rgb for f in faces(res)])
+
+
+def tidy_for_step(solid, cols):
+    """Подготовить плату к записи в STEP, цвета граней сохраняются. Возвращает (тело, цвета граней).
+    1. Убрать рёбра короче 1 мкм: короче 1e-5 мм (точность NX) NX не строит и подставляет сплайн на сотни
+       метров — габарит тела 500 x 500 м, и плата в NX не рисуется (EPS_2027, ребро 7.5e-6 мм).
+    2. Развести вершины, общие у двух контуров грани. Иначе это сделает сам STEPCAFControl_Writer, а цвет
+       изменённых граней потеряет: в NX они серые (VCU_2027, полигон с 399 контурами). Повторять до тех пор,
+       пока грани меняются, иначе он изменит их при записи."""
+    from OCP.ShapeFix import ShapeFix_SplitCommonVertex, ShapeFix_Wireframe
+    w = ShapeFix_Wireframe(solid)
+    w.SetPrecision(IMPRINT_FUZZY)
+    w.SetMaxTolerance(IMPRINT_FUZZY)
+    w.ModeDropSmallEdges = True
+    w.FixSmallEdges()
+    solid, cols = _carry_colors(w.Shape(), w.Context(), solid, cols)
+    for _ in range(10):                      # за один проход разводится не всё (EPS_2027 — два прохода)
+        s = ShapeFix_SplitCommonVertex()
+        s.Init(solid)
+        s.Perform()
+        if all(s.Context().Apply(f).IsSame(f) for f in faces(solid)):
+            break
+        solid, cols = _carry_colors(s.Shape(), s.Context(), solid, cols)
+    return solid, cols
+
+
+def _carry_colors(shape, ctx, old, cols):
+    """Тело после правки и цвета его граней: ctx (ShapeBuild_ReShape) помнит, во что превратилась каждая грань."""
+    res = _sub(shape, TopAbs_SOLID)
+    if len(res) != 1:
+        raise RuntimeError("tidy: %d solids" % len(res))
+    m, new = _imap(), {}
+    for f, c in zip(faces(old), cols):
+        g = ctx.Apply(f)
+        for x in ([] if g.IsNull() else faces(g)):
+            m.Add(x)
+            new[m.FindIndex(x)] = c
+    out = [new.get(m.FindIndex(f)) for f in faces(res[0])]
+    if None in out:
+        raise RuntimeError("tidy: %d faces lost color" % out.count(None))
+    return res[0], out
+
+
+def shortest_edge(shape):
+    """Длина самого короткого ребра, мм."""
+    from OCP.TopExp import TopExp
+    m = _imap()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, m)
+    best = float("inf")
+    for i in range(1, m.Size() + 1):
+        g = GProp_GProps()
+        BRepGProp.LinearProperties_s(m.FindKey(i), g)
+        best = min(best, g.Mass())
+    return best
 
 
 def board_prism(face, z0, t):
